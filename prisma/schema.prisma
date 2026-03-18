@@ -1,0 +1,140 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Order {
+  id                    Int      @id @default(autoincrement())
+  orderDate             String
+  clientName            String
+  clientId              Int?
+  description           String   @default("")
+  price                 Float    @default(0)
+  deliveryFee           Float    @default(0)
+  firstPayment          Float    @default(0)
+  firstPaymentMethod    String   @default("X")
+  remaining             Float    @default(0)
+  balancePaid           Boolean  @default(false)
+  balancePaymentMethod  String   @default("X")
+  status                String   @default("A faire")
+  total                 Float    @default(0)
+  month                 Int
+  year                  Int
+  notes                 String   @default("")
+  cancellationReason    String?
+  cancellationDate      String?
+  depositKept           Boolean  @default(true)
+  refundAmount          Float    @default(0)
+  refundDate            String?
+  refundMethod          String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Expense {
+  id             Int      @id @default(autoincrement())
+  expenseDate    String
+  store          String   @default("")
+  item           String   @default("")
+  paymentMethod  String   @default("")
+  amount         Float    @default(0)
+  reimbursed     Boolean  @default(false)
+  month          Int
+  year           Int
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Client {
+  id        Int      @id @default(autoincrement())
+  name      String
+  aliases   String   @default("[]")
+  phone     String?
+  instagram String?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model DistributionCategory {
+  id         Int     @id @default(autoincrement())
+  name       String
+  percentage Float
+  order      Int     @default(0)
+}
+
+model MoneyDistribution {
+  id       Int    @id @default(autoincrement())
+  month    Int
+  year     Int
+  category String
+  percentage Float
+  amount   Float  @default(0)
+  actualAmount Float?
+
+  @@unique([month, year, category])
+}
+
+model Recipe {
+  id         Int    @id @default(autoincrement())
+  cakeType   String
+  ingredient String
+  quantity   Float
+  unit       String
+  unitCost   Float  @default(0)
+
+  @@unique([cakeType, ingredient])
+}
+
+model CakeType {
+  id              Int    @id @default(autoincrement())
+  name            String @unique
+  basePrice       Float  @default(0)
+  estimatedCost   Float  @default(0)
+  defaultServings Int    @default(1)
+  timeMinutes     Int    @default(60)
+  packagingCost   Float  @default(1.5)
+}
+
+model OrderChecklist {
+  id            Int      @id @default(autoincrement())
+  orderId       Int
+  step          String
+  completed     Boolean  @default(false)
+  completedAt   String?
+  orderPosition Int      @default(0)
+}
+
+model ChecklistTemplate {
+  id       Int    @id @default(autoincrement())
+  step     String
+  position Int    @default(0)
+}
+
+model MessageTemplate {
+  id       Int    @id @default(autoincrement())
+  name     String
+  trigger  String
+  template String
+  position Int    @default(0)
+}
+
+model OrderMessage {
+  id        Int      @id @default(autoincrement())
+  orderId   Int
+  templateId Int
+  content   String
+  status    String   @default("not_sent")
+  scheduledDate String?
+  createdAt DateTime @default(now())
+}
+
+model PackagingItem {
+  id       Int    @id @default(autoincrement())
+  name     String
+  unitCost Float  @default(0)
+}
