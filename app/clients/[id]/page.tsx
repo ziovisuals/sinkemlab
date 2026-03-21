@@ -6,6 +6,7 @@ import { useRouter, useParams } from 'next/navigation'
 type Order = {
   id: number
   date: string
+  orderDate: string
   description: string
   price: number
   status: string

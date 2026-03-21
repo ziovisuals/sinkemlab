@@ -18,7 +18,7 @@ type Order = {
   id: number; orderDate: string; clientName: string; description: string;
   price: number; deliveryFee: number; firstPayment: number; firstPaymentMethod: string;
   remaining: number; balancePaid: boolean; balancePaymentMethod: string;
-  status: string; total: number;
+  status: string; total: number; notes: string;
   cancellationReason?: string; cancellationDate?: string; depositKept?: boolean;
   refundAmount?: number; refundDate?: string; refundMethod?: string;
 }
