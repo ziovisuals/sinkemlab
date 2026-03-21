@@ -27,10 +27,17 @@ export async function GET(
       orderBy: { orderDate: 'desc' },
     })
 
+    const validOrders = orders.filter(o => o.status !== 'Annulé' && o.status !== 'X')
+    const totalSpent = validOrders.reduce((s, o) => s + o.total, 0)
+    const averageBasket = validOrders.length > 0 ? totalSpent / validOrders.length : 0
+
     return NextResponse.json({
       ...client,
       aliases: JSON.parse(client.aliases || '[]'),
       orders,
+      totalSpent,
+      averageBasket,
+      orderCount: validOrders.length,
     })
   } catch (error) {
     console.error('Failed to fetch client:', error)

@@ -47,6 +47,14 @@ export default function MarginsPage() {
   const [analytics, setAnalytics] = useState<CakeAnalytics[]>([])
   const [totals, setTotals] = useState<Totals | null>(null)
   const [loading, setLoading] = useState(true)
+  const [isMobile, setIsMobile] = useState(false)
+
+  useEffect(() => {
+    const check = () => setIsMobile(window.innerWidth < 768)
+    check()
+    window.addEventListener('resize', check)
+    return () => window.removeEventListener('resize', check)
+  }, [])
 
   useEffect(() => {
     fetch('/api/analytics/margins')
@@ -91,9 +99,10 @@ export default function MarginsPage() {
       {/* KPI Cards */}
       {totals && (
         <div
+          className="grid-4-cols"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
+            gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)',
             gap: 16,
             marginBottom: 28,
           }}

@@ -22,14 +22,45 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n]
 }
 
-function similarity(a: string, b: string): number {
+function stringSimilarity(a: string, b: string): number {
   const maxLen = Math.max(a.length, b.length)
   if (maxLen === 0) return 1
   return (maxLen - levenshtein(a, b)) / maxLen
 }
 
 function normalize(s: string): string {
-  return s.trim().toLowerCase()
+  return s.trim().toLowerCase().replace(/[^a-zà-ÿ\s]/g, '')
+}
+
+function smartSimilarity(a: string, b: string): number {
+  const na = normalize(a), nb = normalize(b)
+  const direct = stringSimilarity(na, nb)
+
+  const wordsA = na.split(/\s+/).filter(Boolean)
+  const wordsB = nb.split(/\s+/).filter(Boolean)
+  const longer = wordsA.length >= wordsB.length ? wordsA : wordsB
+  const shorter = wordsA.length < wordsB.length ? wordsA : wordsB
+  const usedIndices = new Set<number>()
+  let totalMatch = 0
+
+  for (const sw of shorter) {
+    let bestScore = 0, bestIdx = -1
+    for (let i = 0; i < longer.length; i++) {
+      if (usedIndices.has(i)) continue
+      const s = stringSimilarity(sw, longer[i])
+      if (s > bestScore) { bestScore = s; bestIdx = i }
+    }
+    if (bestIdx !== -1 && bestScore > 0.6) {
+      usedIndices.add(bestIdx)
+      totalMatch += bestScore
+    }
+  }
+  let wordScore = longer.length > 0 ? totalMatch / Math.max(wordsA.length, wordsB.length) : 0
+  if (shorter.length < longer.length && totalMatch >= shorter.length * 0.8) {
+    wordScore = Math.max(wordScore, 0.75)
+  }
+
+  return Math.max(direct, wordScore)
 }
 
 interface ClientRow {
@@ -128,12 +159,12 @@ export async function POST(request: NextRequest) {
         ]
 
         for (const existing of namesToCheck) {
-          if (similarity(normalizedNew, existing) > 0.8) {
+          if (smartSimilarity(normalizedNew, existing) > 0.7) {
             return NextResponse.json(
               {
                 warning: 'Potential duplicate found',
                 suggestion: client,
-                similarity: similarity(normalizedNew, existing),
+                similarity: smartSimilarity(normalizedNew, existing),
               },
               { status: 409 }
             )

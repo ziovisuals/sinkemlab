@@ -44,6 +44,7 @@ export async function POST(request: NextRequest) {
         balancePaymentMethod: body.balancePaymentMethod ?? 'X',
         status: body.status ?? 'A faire',
         total: body.total ?? 0,
+        notes: body.notes ?? '',
         month: body.month,
         year: body.year,
       },

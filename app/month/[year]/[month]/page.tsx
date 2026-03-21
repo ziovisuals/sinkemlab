@@ -1,10 +1,18 @@
 'use client'
 
 import React, { useState, useEffect, useCallback } from 'react'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
+import { parseDescriptionShort, parseDescriptionDisplay } from '@/src/lib/descriptions'
 
 const MONTHS_FR = ['', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre']
-const PAYMENT_METHODS = ['PayPal', 'Paylib', 'Lydia', 'Revolut', 'Espèce', 'Wero', 'BNP', 'CB BNP', 'Apple Pay', 'X']
+const PAYMENT_METHODS = ['Wero', 'PayPal', 'Lydia', 'Revolut', 'Espèce', 'X']
+const MONTHS_FULL = ['', 'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre']
+
+// parseDescriptionDisplay imported from @/src/lib/descriptions
+
+function shortDescription(desc: string): string {
+  return parseDescriptionShort(desc)
+}
 
 type Order = {
   id: number; orderDate: string; clientName: string; description: string;
@@ -44,13 +52,14 @@ function formatDateFR(dateStr: string): string {
 export default function MonthPage() {
   const params = useParams()
   const router = useRouter()
+  const searchParams = useSearchParams()
   const year = Number(params.year)
   const month = Number(params.month)
 
   const [orders, setOrders] = useState<Order[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [loading, setLoading] = useState(true)
-  const [showAddOrder, setShowAddOrder] = useState(false)
+  const [showAddOrder, setShowAddOrder] = useState(searchParams.get('add') === '1')
   const [showAddExpense, setShowAddExpense] = useState(false)
   const [editingOrder, setEditingOrder] = useState<Order | null>(null)
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null)
@@ -58,6 +67,11 @@ export default function MonthPage() {
   const [expandedChecklist, setExpandedChecklist] = useState<number | null>(null)
   const [expandedMessages, setExpandedMessages] = useState<number | null>(null)
   const [cancellingOrder, setCancellingOrder] = useState<Order | null>(null)
+  const [paymentPopupOrder, setPaymentPopupOrder] = useState<Order | null>(null)
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null)
+  const [messagePopupOrder, setMessagePopupOrder] = useState<Order | null>(null)
+  const [sortKey, setSortKey] = useState<string>('date')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -72,39 +86,130 @@ export default function MonthPage() {
 
   useEffect(() => { fetchData() }, [fetchData])
 
-  const filteredOrders = searchTerm
+  const handleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortDir(d => d === 'asc' ? 'desc' : 'asc')
+    } else {
+      setSortKey(key)
+      setSortDir('asc')
+    }
+  }
+
+  const parseDay = (dateStr: string): number => {
+    if (dateStr.includes('-')) return parseInt(dateStr.split('-')[2], 10) || 0
+    return parseInt(dateStr.split('/')[0], 10) || 0
+  }
+
+  const todayDay = new Date().getDate()
+  const todayMonth = new Date().getMonth() + 1
+  const todayYear = new Date().getFullYear()
+  const isCurrentMonth = month === todayMonth && year === todayYear
+
+  const filteredOrders = (searchTerm
     ? orders.filter(o => o.clientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
         o.description.toLowerCase().includes(searchTerm.toLowerCase()))
     : orders
+  ).slice().sort((a, b) => {
+    let cmp = 0
+    switch (sortKey) {
+      case 'date': {
+        const da = parseDay(a.orderDate)
+        const db = parseDay(b.orderDate)
+        cmp = da - db
+        break
+      }
+      case 'client':
+        cmp = a.clientName.localeCompare(b.clientName, 'fr')
+        break
+      case 'description':
+        cmp = a.description.localeCompare(b.description, 'fr')
+        break
+      case 'acompte':
+        cmp = a.firstPayment - b.firstPayment
+        break
+      case 'reste':
+        cmp = a.remaining - b.remaining
+        break
+      case 'status':
+        cmp = a.status.localeCompare(b.status, 'fr')
+        break
+      case 'total':
+        cmp = a.total - b.total
+        break
+      default:
+        cmp = 0
+    }
+    return sortDir === 'desc' ? -cmp : cmp
+  })
 
   const totalCA = orders.reduce((s, o) => s + o.total, 0)
   const pendingPayments = orders.filter(o => !o.balancePaid).reduce((s, o) => s + o.remaining, 0)
   const totalExpenses = expenses.filter(e => !e.reimbursed).reduce((s, e) => s + e.amount, 0)
   const pendingCount = orders.filter(o => !o.balancePaid && o.remaining > 0).length
 
-  const handleBalanceToggle = async (order: Order) => {
-    const newPaid = !order.balancePaid
-    await fetch(`/api/orders/${order.id}`, {
+  // Helper: update a single order in local state without refetching
+  const updateOrderLocal = (id: number, updates: Partial<Order>) => {
+    setOrders(prev => prev.map(o => o.id === id ? { ...o, ...updates } : o))
+    // Also update detail order if it's open
+    setDetailOrder(prev => prev && prev.id === id ? { ...prev, ...updates } : prev)
+  }
+
+  const handleBalanceToggle = (order: Order) => {
+    if (order.balancePaid) {
+      // Unchecking: toggle off
+      const updates = {
+        balancePaid: false,
+        remaining: (order.price + order.deliveryFee) - order.firstPayment,
+        status: 'A faire',
+        balancePaymentMethod: 'X',
+      }
+      updateOrderLocal(order.id, updates)
+      fetch(`/api/orders/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      })
+    } else {
+      // Checking: show payment method popup
+      setPaymentPopupOrder(order)
+    }
+  }
+
+  const confirmBalancePaid = async (order: Order, method: string) => {
+    const updates = {
+      balancePaid: true,
+      remaining: 0,
+      status: 'OK',
+      balancePaymentMethod: method,
+    }
+    updateOrderLocal(order.id, updates)
+    setPaymentPopupOrder(null)
+    fetch(`/api/orders/${order.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        balancePaid: newPaid,
-        remaining: newPaid ? 0 : (order.price + order.deliveryFee) - order.firstPayment,
-      }),
+      body: JSON.stringify(updates),
     })
-    fetchData()
+  }
+
+  const handleStatusChange = async (order: Order, newStatus: string) => {
+    updateOrderLocal(order.id, { status: newStatus })
+    fetch(`/api/orders/${order.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: newStatus }),
+    })
   }
 
   const handleDeleteOrder = async (id: number) => {
     if (!confirm('Supprimer cette commande ?')) return
-    await fetch(`/api/orders/${id}`, { method: 'DELETE' })
-    fetchData()
+    setOrders(prev => prev.filter(o => o.id !== id))
+    fetch(`/api/orders/${id}`, { method: 'DELETE' })
   }
 
   const handleDeleteExpense = async (id: number) => {
     if (!confirm('Supprimer cette dépense ?')) return
-    await fetch(`/api/expenses/${id}`, { method: 'DELETE' })
-    fetchData()
+    setExpenses(prev => prev.filter(e => e.id !== id))
+    fetch(`/api/expenses/${id}`, { method: 'DELETE' })
   }
 
   const prevMonth = month === 1 ? { y: year - 1, m: 12 } : { y: year, m: month - 1 }
@@ -113,8 +218,8 @@ export default function MonthPage() {
   return (
     <div>
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <button className="btn btn-secondary" onClick={() => router.push(`/month/${prevMonth.y}/${prevMonth.m}`)}>
             ←
           </button>
@@ -132,7 +237,7 @@ export default function MonthPage() {
         </div>
         <input
           className="form-input"
-          style={{ width: 220 }}
+          style={{ width: 220, minWidth: 0 }}
           placeholder="Rechercher un client..."
           value={searchTerm}
           onChange={e => setSearchTerm(e.target.value)}
@@ -202,15 +307,35 @@ export default function MonthPage() {
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>Date</th>
-                  <th>Client</th>
-                  <th>Commande</th>
-                  <th>Acompte</th>
-                  <th>Reste</th>
+                  {[
+                    { key: 'date', label: 'Date' },
+                    { key: 'client', label: 'Client' },
+                    { key: 'description', label: 'Commande' },
+                    { key: 'acompte', label: 'Acompte' },
+                    { key: 'reste', label: 'Reste' },
+                  ].map(col => (
+                    <th
+                      key={col.key}
+                      onClick={() => handleSort(col.key)}
+                      style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                    >
+                      {col.label} {sortKey === col.key ? (sortDir === 'asc' ? '\u25B2' : '\u25BC') : ''}
+                    </th>
+                  ))}
                   <th>Soldé</th>
-                  <th>Statut</th>
-                  <th>Total</th>
-                  <th></th>
+                  <th
+                    onClick={() => handleSort('status')}
+                    style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                  >
+                    Statut {sortKey === 'status' ? (sortDir === 'asc' ? '\u25B2' : '\u25BC') : ''}
+                  </th>
+                  <th
+                    onClick={() => handleSort('total')}
+                    style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                  >
+                    Total {sortKey === 'total' ? (sortDir === 'asc' ? '\u25B2' : '\u25BC') : ''}
+                  </th>
+                  <th style={{ width: 60 }}></th>
                 </tr>
               </thead>
               <tbody>
@@ -220,21 +345,35 @@ export default function MonthPage() {
                   <tr><td colSpan={10} style={{ textAlign: 'center', padding: 40, color: 'var(--text-secondary)' }}>Aucune commande</td></tr>
                 ) : filteredOrders.map((o, i) => (
                   <React.Fragment key={o.id}>
-                  <tr className={`${o.status === 'X' || o.status === 'Annulé' ? 'cancelled status-cancelled' : o.status === 'OK' ? 'status-ok' : o.status === 'A faire' ? 'status-afaire' : ''}`} style={{
-                    background: o.status === 'OK' ? 'rgba(107,158,125,0.08)' :
-                      o.status === 'A faire' ? 'rgba(139,100,180,0.06)' :
-                      o.status === 'X' || o.status === 'Annulé' ? 'rgba(0,0,0,0.02)' :
-                      !o.balancePaid && o.remaining > 0 ? 'rgba(196,149,106,0.08)' : 'transparent',
-                  }}>
+                  <tr
+                    className={`${o.status === 'Annulé' ? 'cancelled status-cancelled' : o.status === 'OK' ? 'status-ok' : ''}`}
+                    style={{
+                      background: o.status === 'OK' ? 'rgba(107,158,125,0.08)' :
+                        o.status === 'Annulé' ? 'rgba(0,0,0,0.02)' :
+                        'transparent',
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setDetailOrder(o)}
+                    onDoubleClick={() => { setEditingOrder(o); setShowAddOrder(true) }}
+                  >
                     <td style={{ color: 'var(--text-secondary)' }}>{i + 1}</td>
                     <td>{formatDateFR(o.orderDate)}</td>
-                    <td
-                      style={{ fontWeight: 500, cursor: 'pointer' }}
-                      onDoubleClick={() => { setEditingOrder(o); setShowAddOrder(true) }}
-                    >
-                      {o.clientName}
+                    <td style={{ fontWeight: 500 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {o.clientName}
+                        {o.notes && o.notes.includes('@') && (
+                          <a href={`https://instagram.com/${o.notes.match(/@[\w.]+/)?.[0]?.replace('@','')}`}
+                            target="_blank" rel="noopener noreferrer"
+                            onClick={e => e.stopPropagation()}
+                            style={{ fontSize: '0.82rem', textDecoration: 'none', lineHeight: 1 }}
+                            title={o.notes.match(/@[\w.]+/)?.[0]}
+                          >📱</a>
+                        )}
+                      </span>
                     </td>
-                    <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.description}</td>
+                    <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {shortDescription(o.description)}
+                    </td>
                     <td style={{ fontSize: '0.82rem' }}>
                       {o.firstPayment ? `${o.firstPayment} €` : '-'}
                       {o.firstPaymentMethod !== 'X' && <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', display: 'block' }}>{o.firstPaymentMethod}</span>}
@@ -242,7 +381,7 @@ export default function MonthPage() {
                     <td style={{ color: o.remaining > 0 ? 'var(--accent-gold)' : 'var(--accent-green)', fontWeight: 600 }}>
                       {o.remaining ? `${o.remaining} €` : '-'}
                     </td>
-                    <td>
+                    <td onClick={e => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         className="checkbox-custom"
@@ -250,53 +389,58 @@ export default function MonthPage() {
                         onChange={() => handleBalanceToggle(o)}
                       />
                     </td>
-                    <td>
-                      <span style={{
-                        fontSize: '0.72rem',
-                        fontWeight: 600,
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        background: o.status === 'OK' ? 'rgba(107,158,125,0.15)' : o.status === 'A faire' ? 'rgba(139,100,180,0.12)' : 'transparent',
-                        color: o.status === 'OK' ? 'var(--accent-green)' : o.status === 'A faire' ? '#8b64b4' : 'var(--text-secondary)',
-                      }}>
-                        {o.status}
-                      </span>
+                    <td onClick={e => e.stopPropagation()}>
+                      <select
+                        value={o.status}
+                        onChange={e => handleStatusChange(o, e.target.value)}
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: 600,
+                          padding: '3px 6px',
+                          borderRadius: 6,
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontFamily: "'DM Sans', sans-serif",
+                          background: o.status === 'OK' ? 'rgba(107,158,125,0.15)' : o.status === 'A faire' ? 'rgba(196,149,106,0.12)' : 'rgba(0,0,0,0.05)',
+                          color: o.status === 'OK' ? 'var(--accent-green)' : o.status === 'A faire' ? 'var(--accent-brown)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        <option value="A faire">A faire</option>
+                        <option value="OK">OK</option>
+                        <option value="Annulé">Annulé</option>
+                      </select>
                     </td>
                     <td style={{ fontWeight: 700, color: 'var(--accent-gold)' }}>{o.total} €</td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 4 }}>
+                    <td onClick={e => e.stopPropagation()}>
+                      <div style={{ display: 'flex', gap: 6 }}>
                         <button
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: expandedChecklist === o.id ? 'var(--accent-brown)' : 'var(--text-secondary)', fontSize: '0.8rem' }}
-                          onClick={() => setExpandedChecklist(expandedChecklist === o.id ? null : o.id)}
-                          title="Checklist"
-                        >
-                          ☑
-                        </button>
-                        <button
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: expandedMessages === o.id ? 'var(--accent-brown)' : 'var(--text-secondary)', fontSize: '0.8rem' }}
-                          onClick={() => setExpandedMessages(expandedMessages === o.id ? null : o.id)}
+                          style={{
+                            background: 'rgba(196,149,106,0.12)', border: 'none', cursor: 'pointer',
+                            color: 'var(--accent-brown)', fontSize: '0.85rem', borderRadius: 6,
+                            width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          }}
+                          onClick={() => setMessagePopupOrder(o)}
                           title="Messages"
                         >
-                          ✉
+                          💬
                         </button>
                         <button
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', fontSize: '0.8rem' }}
+                          style={{
+                            background: 'rgba(139,111,71,0.08)', border: 'none', cursor: 'pointer',
+                            color: 'var(--text-secondary)', fontSize: '0.8rem', borderRadius: 6,
+                            width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          }}
                           onClick={() => { setEditingOrder(o); setShowAddOrder(true) }}
                           title="Modifier"
                         >
                           ✎
                         </button>
-                        {o.status !== 'Annulé' && o.status !== 'X' && (
-                          <button
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--accent-red)', fontSize: '0.8rem', opacity: 0.7 }}
-                            onClick={() => setCancellingOrder(o)}
-                            title="Annuler"
-                          >
-                            ⊘
-                          </button>
-                        )}
                         <button
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--accent-red)', fontSize: '0.8rem' }}
+                          style={{
+                            background: 'rgba(196,122,106,0.1)', border: 'none', cursor: 'pointer',
+                            color: 'var(--accent-red)', fontSize: '0.8rem', borderRadius: 6,
+                            width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          }}
                           onClick={() => handleDeleteOrder(o.id)}
                           title="Supprimer"
                         >
@@ -305,20 +449,6 @@ export default function MonthPage() {
                       </div>
                     </td>
                   </tr>
-                  {expandedChecklist === o.id && (
-                    <tr>
-                      <td colSpan={10} style={{ padding: 0, background: 'var(--bg-primary)' }}>
-                        <ChecklistPanel orderId={o.id} />
-                      </td>
-                    </tr>
-                  )}
-                  {expandedMessages === o.id && (
-                    <tr>
-                      <td colSpan={10} style={{ padding: 0, background: 'var(--bg-primary)' }}>
-                        <MessagePanel orderId={o.id} />
-                      </td>
-                    </tr>
-                  )}
                   </React.Fragment>
                 ))}
                 {!loading && filteredOrders.length > 0 && (
@@ -357,6 +487,292 @@ export default function MonthPage() {
           onSave={fetchData}
         />
       )}
+
+      {/* Payment method popup for soldé */}
+      {paymentPopupOrder && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setPaymentPopupOrder(null)}>
+          <div className="modal-content" style={{ maxWidth: 360, textAlign: 'center' }}>
+            <h2 style={{ margin: '0 0 6px', fontSize: '1.15rem' }}>Moyen de paiement</h2>
+            <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              {paymentPopupOrder.clientName} — {fmt(paymentPopupOrder.remaining)} €
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+              {PAYMENT_METHODS.filter(m => m !== 'X').map(m => (
+                <button key={m}
+                  className="btn btn-secondary"
+                  style={{ minWidth: 90, fontSize: '0.88rem' }}
+                  onClick={() => confirmBalancePaid(paymentPopupOrder, m)}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <button className="btn btn-secondary" style={{ marginTop: 16, fontSize: '0.78rem' }}
+              onClick={() => setPaymentPopupOrder(null)}>
+              Annuler
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Message templates popup */}
+      {messagePopupOrder && (
+        <MessageTemplatePopup
+          order={messagePopupOrder}
+          onClose={() => setMessagePopupOrder(null)}
+        />
+      )}
+
+      {/* Order detail modal */}
+      {detailOrder && (
+        <div
+          onClick={() => setDetailOrder(null)}
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+            zIndex: 1000, backdropFilter: 'blur(4px)',
+          }}
+          onKeyDown={e => { if (e.key === 'Escape') setDetailOrder(null) }}
+        >
+          <div onClick={e => e.stopPropagation()} style={{
+            background: 'var(--bg-card)', borderRadius: 18, padding: 28,
+            maxWidth: 480, width: '90%', boxShadow: '0 24px 64px rgba(0,0,0,0.25)',
+            fontFamily: 'var(--font-dm-sans), sans-serif', maxHeight: '85vh', overflowY: 'auto',
+          }}>
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
+              <div>
+                <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  Commande #{detailOrder.id}
+                </div>
+                <h3 style={{ margin: 0, fontSize: '1.2rem' }}>{detailOrder.clientName}</h3>
+                {detailOrder.notes && detailOrder.notes.includes('@') && (
+                  <a href={`https://instagram.com/${detailOrder.notes.match(/@[\w.]+/)?.[0]?.replace('@','')}`}
+                    target="_blank" rel="noopener noreferrer"
+                    style={{ fontSize: '0.78rem', color: 'var(--accent-gold)', textDecoration: 'none' }}>
+                    📱 {detailOrder.notes.match(/@[\w.]+/)?.[0]}
+                  </a>
+                )}
+              </div>
+              <button onClick={() => setDetailOrder(null)} style={{
+                background: 'none', border: 'none', cursor: 'pointer',
+                fontSize: '1.4rem', color: 'var(--text-secondary)', padding: '0 4px',
+              }}>&times;</button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* Parsed description */}
+              {(() => {
+                const p = parseDescriptionDisplay(detailOrder.description)
+                const labelStyle = { fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase' as const, letterSpacing: '0.5px' }
+                const cellStyle = { padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }
+                const accentCellStyle = { ...cellStyle, background: 'rgba(196,149,106,0.08)' }
+                const tagStyle = { padding: '3px 10px', borderRadius: 20, fontSize: '0.8rem', fontWeight: 500 as const, background: 'rgba(139,111,71,0.1)' }
+
+                return (
+                  <>
+                    {/* === GÂTEAU PRINCIPAL === */}
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <div style={{ flex: 2, ...cellStyle }}>
+                        <div style={labelStyle}>Gâteau</div>
+                        <div style={{ fontSize: '0.95rem', fontWeight: 600 }}>{p.type || 'Non renseigné'}</div>
+                      </div>
+                      {p.parts && (
+                        <div style={{ flex: 1, ...cellStyle }}>
+                          <div style={labelStyle}>Parts</div>
+                          <div style={{ fontSize: '0.95rem', fontWeight: 600 }}>{p.parts}</div>
+                        </div>
+                      )}
+                    </div>
+
+                    {(p.genoise || p.flavors.length > 0) && (
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        {p.genoise && (
+                          <div style={{ flex: 1, ...accentCellStyle }}>
+                            <div style={labelStyle}>Génoise</div>
+                            <div style={{ fontSize: '0.88rem', fontWeight: 600 }}>{p.genoise}</div>
+                          </div>
+                        )}
+                        {p.flavors.length > 0 && (
+                          <div style={{ flex: 2, ...accentCellStyle }}>
+                            <div style={labelStyle}>Goûts</div>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              {p.flavors.map((f, fi) => (
+                                <span key={fi} style={tagStyle}>{f}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* === CUPCAKES (séparés) === */}
+                    {p.cupcakes && (
+                      <div style={accentCellStyle}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: p.cupcakes.flavors.length > 0 ? 8 : 0 }}>
+                          <div style={{ fontSize: '0.88rem', fontWeight: 600 }}>🧁 Cupcakes</div>
+                          {p.cupcakes.qty && (
+                            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                              x<span style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.95rem' }}>{p.cupcakes.qty}</span>
+                            </div>
+                          )}
+                        </div>
+                        {p.cupcakes.flavors.length > 0 && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {p.cupcakes.flavors.map((f, fi) => (
+                              <span key={fi} style={tagStyle}>{f}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* === EXTRAS === */}
+                    {p.extras.length > 0 && (
+                      <div style={cellStyle}>
+                        <div style={labelStyle}>Extras</div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {p.extras.map((e, ei) => (
+                            <span key={ei} style={{ ...tagStyle, background: 'rgba(196,149,106,0.12)', color: 'var(--accent-brown)' }}>{e}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* === THÈME === */}
+                    {p.theme && (
+                      <div style={{ ...cellStyle, background: 'rgba(107,158,125,0.08)' }}>
+                        <div style={labelStyle}>Thème</div>
+                        <div style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--accent-green)' }}>{p.theme}</div>
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
+
+              {/* Date + Status */}
+              <div style={{ display: 'flex', gap: 10 }}>
+                <div style={{ flex: 1, padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }}>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Date</div>
+                  <div style={{ fontSize: '0.88rem' }}>{formatDateFR(detailOrder.orderDate)}</div>
+                </div>
+                <div style={{ flex: 1, padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }}>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Statut</div>
+                  <div style={{ fontSize: '0.88rem', fontWeight: 600 }}>{detailOrder.status}</div>
+                </div>
+              </div>
+
+              {/* Payment — 3 columns same style */}
+              <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ flex: 1, padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }}>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Prix</div>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 600 }}>{detailOrder.price.toFixed(0)} &euro;</div>
+                </div>
+                <div style={{ flex: 1, padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }}>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Acompte{detailOrder.firstPaymentMethod !== 'X' ? ` (${detailOrder.firstPaymentMethod})` : ''}
+                  </div>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 600, color: detailOrder.firstPayment > 0 ? 'var(--accent-green)' : 'inherit' }}>
+                    {detailOrder.firstPayment.toFixed(0)} &euro;
+                  </div>
+                </div>
+                <div style={{ flex: 1, padding: '10px 14px', background: 'rgba(139,111,71,0.05)', borderRadius: 10 }}>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Reste</div>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 600, color: detailOrder.balancePaid ? 'var(--accent-green)' : detailOrder.remaining > 0 ? 'var(--accent-red)' : 'inherit' }}>
+                    {detailOrder.remaining.toFixed(0)} &euro;
+                    {detailOrder.balancePaid && <span style={{ fontSize: '0.65rem', display: 'block', color: 'var(--accent-green)', marginTop: 2 }}>Payé{detailOrder.balancePaymentMethod !== 'X' ? ` (${detailOrder.balancePaymentMethod})` : ''}</span>}
+                  </div>
+                </div>
+              </div>
+              {detailOrder.deliveryFee > 0 && (
+                <div style={{ padding: '8px 14px', background: 'rgba(139,111,71,0.03)', borderRadius: 8, fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  Dont livraison : <strong>{detailOrder.deliveryFee.toFixed(0)} &euro;</strong>
+                </div>
+              )}
+
+              {/* Total */}
+              <div style={{ padding: '12px 14px', borderRadius: 10, background: 'rgba(139,111,71,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total</div>
+                <div style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--accent-gold)', fontFamily: "'Playfair Display', serif" }}>
+                  {detailOrder.total.toFixed(0)} &euro;
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MessageTemplatePopup({ order, onClose }: { order: Order; onClose: () => void }) {
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null)
+
+  const messages = [
+    {
+      label: 'Confirmation commande',
+      text: `Coucou \u{1F60A}\nTa commande est bien valid\u{00E9}e, merci beaucoup \u{1F64C}\n\nPour la suite, il faudra juste me confirmer l'heure de retrait au maximum 2 jours avant, pour que je puisse m'organiser au mieux.\n\n\u{1F449} Les retraits se font uniquement entre 14h et 19h\n\n\u{1F4CD} Adresse :\n111 All\u{00E9}e de Boutaut, Bordeaux (\u{00E0} c\u{00F4}t\u{00E9} de l'arr\u{00EA}t de tram Cracovie)\n\n\u{00C0} bient\u{00F4}t :)`,
+    },
+    {
+      label: 'Heure de retrait',
+      text: `Coucou \u{1F60A}\n\nDu coup, \u{00E0} quelle heure tu souhaiterais venir r\u{00E9}cup\u{00E9}rer ton g\u{00E2}teau ?\n\n\u{1F449} Petit point important : merci d'\u{00EA}tre bien \u{00E0} l'heure \u{1F64F}\nComme plusieurs personnes viennent r\u{00E9}cup\u{00E9}rer leurs commandes dans l'apr\u{00E8}s-midi, j'essaie de garder une organisation la plus fluide possible.\n\n\u{26A0}\u{FE0F} En cas de retard, je ne pourrai malheureusement pas garantir la remise du g\u{00E2}teau (et il pourrait \u{00EA}tre perdu).\n\nMerci pour ta compr\u{00E9}hension \u{1FAF6}`,
+    },
+  ]
+
+  const handleCopy = (text: string, idx: number) => {
+    navigator.clipboard.writeText(text)
+    setCopiedIdx(idx)
+    setTimeout(() => setCopiedIdx(null), 2000)
+  }
+
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal-content" style={{ maxWidth: 520 }}>
+        <h2 style={{ margin: '0 0 4px', fontSize: '1.15rem' }}>
+          Messages pour {order.clientName}
+        </h2>
+        <p style={{ margin: '0 0 16px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+          Clique pour copier le message, puis colle-le dans ta conversation.
+        </p>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {messages.map((msg, idx) => (
+            <div key={idx} style={{
+              border: '1px solid var(--border-color)', borderRadius: 12, overflow: 'hidden',
+              transition: 'all 0.2s',
+            }}>
+              <div style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                padding: '10px 14px', background: 'var(--bg-primary)',
+                borderBottom: '1px solid var(--border-light)',
+              }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--accent-brown)' }}>
+                  {msg.label}
+                </span>
+                <button
+                  className="btn btn-primary"
+                  style={{ padding: '4px 14px', fontSize: '0.75rem' }}
+                  onClick={() => handleCopy(msg.text, idx)}
+                >
+                  {copiedIdx === idx ? '\u2713 Copi\u00E9 !' : '\u{1F4CB} Copier'}
+                </button>
+              </div>
+              <div style={{
+                padding: '10px 14px', fontSize: '0.8rem', lineHeight: 1.5,
+                whiteSpace: 'pre-wrap', color: 'var(--text-primary)',
+                maxHeight: 180, overflowY: 'auto',
+                background: 'var(--bg-card)',
+              }}>
+                {msg.text}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+          <button className="btn btn-secondary" onClick={onClose}>Fermer</button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -600,31 +1016,34 @@ function MessagePanel({ orderId }: { orderId: number }) {
 }
 
 const GOUTS = [
-  'Vanille', 'Chocolat', 'Framboise', 'Framboise-Chocolat', 'Forêt noire',
-  'Spéculoos-Caramel', 'Citron', 'Pistache', 'Fruits rouges', 'Mangue-Passion',
-  'Praliné', 'Café', 'Coco', 'Fraise', 'Noisette', 'Red Velvet', 'Tiramisu',
-  'Oreo', 'Kinder', 'Nutella',
+  // Crèmes intérieur
+  'Vanille', 'Chocolat blanc', 'Chocolat lait', 'Chocolat noir', 'Nutella',
+  // Gourmandises / garnitures
+  'Kinder Bueno', 'Caramel', 'Spéculoos', 'Coulis spéculoos',
+  'Framboises', 'Fruits rouges', 'Fraises',
+  // Créations signatures
+  'Snickers', 'Forêt noire', 'Kinder',
+  // Autres classiques
+  'Citron', 'Pistache', 'Mangue-Passion',
+  'Praliné', 'Café', 'Coco', 'Noisette', 'Red Velvet', 'Tiramisu', 'Oreo',
 ]
 
-const TOPPERS = [
-  'Topper Happy Birthday', 'Topper Joyeux Anniversaire', 'Topper Chiffre',
-  'Topper prénom', 'Topper personnalisé', 'Figurines', 'Fleurs comestibles',
-  'Macarons', 'Meringues', 'Fruits frais', 'Topper Jungle',
-  'Topper Princesse', 'Topper Dinosaure', 'Topper Licorne', 'Topper Super-héros',
-  'Topper Voiture', 'Topper Football', 'Topper Bébé', 'Topper Mariage',
-  'Drip cake (coulant)', 'Sans topper',
-]
+const CAKE_TYPES = ['Bento Cake', 'Layer Cake', 'Bento Box', 'Pièce-montée', 'Cupcakes', 'Autres']
 
-function parseDescription(desc: string): { cakeType: string; parts: string; gout: string; topper: string; extra: string } {
-  const cakeTypes = ['Bento cake', 'Layer cake', 'Bento box P', 'Bento box', 'Cupcakes x6', 'Cupcakes x12', 'Cupcakes x20', 'Cupcakes x30', 'Cupcakes x100', 'Number cake', 'Short cake', 'Entremets', 'Pièce montée', 'Wedding cake', 'Bûche de Noël', 'Box de Noël']
-  let cakeType = '', parts = '', gout = '', topper = '', extra = desc
+function parseDescription(desc: string): {
+  cakeTypes: string[]; parts: string; genoise: string[]; gouts: string[]; decoAvancee: boolean; extra: string
+} {
+  let cakeTypes: string[] = []
+  let parts = '', extra = desc
+  let genoise: string[] = []
+  let gouts: string[] = []
+  let decoAvancee = false
 
-  // Find cake type
-  for (const ct of cakeTypes.sort((a, b) => b.length - a.length)) {
+  // Find cake types (multi)
+  for (const ct of CAKE_TYPES) {
     if (desc.toLowerCase().includes(ct.toLowerCase())) {
-      cakeType = ct
-      extra = desc.replace(new RegExp(ct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').trim()
-      break
+      cakeTypes.push(ct)
+      extra = extra.replace(new RegExp(ct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '').trim()
     }
   }
 
@@ -635,35 +1054,65 @@ function parseDescription(desc: string): { cakeType: string; parts: string; gout
     extra = extra.replace(partsMatch[0], '').trim()
   }
 
-  // Find goût
+  // Find genoise
+  if (/génoise vanille/i.test(extra) || /genoise vanille/i.test(extra)) {
+    genoise.push('Vanille')
+    extra = extra.replace(/génoise vanille/gi, '').replace(/genoise vanille/gi, '').trim()
+  }
+  if (/génoise chocolat/i.test(extra) || /genoise chocolat/i.test(extra)) {
+    genoise.push('Chocolat')
+    extra = extra.replace(/génoise chocolat/gi, '').replace(/genoise chocolat/gi, '').trim()
+  }
+
+  // Find déco avancée
+  if (/déco avancée/i.test(extra) || /deco avancee/i.test(extra)) {
+    decoAvancee = true
+    extra = extra.replace(/déco avancée/gi, '').replace(/deco avancee/gi, '').trim()
+  }
+
+  // Find goûts (multi) — sorted longest first to avoid partial matches
   for (const g of GOUTS.sort((a, b) => b.length - a.length)) {
     if (extra.toLowerCase().includes(g.toLowerCase())) {
-      gout = g
+      gouts.push(g)
       extra = extra.replace(new RegExp(g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').trim()
-      break
     }
   }
 
-  // Find topper
-  for (const t of TOPPERS.sort((a, b) => b.length - a.length)) {
-    if (extra.toLowerCase().includes(t.toLowerCase())) {
-      topper = t
-      extra = extra.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').trim()
-      break
-    }
-  }
+  // Clean extra — remove leftover separators
+  extra = extra.replace(/^[\s,\-–—•|/+]+|[\s,\-–—•|/+]+$/g, '').trim()
 
-  // Clean extra from leftover separators
-  extra = extra.replace(/^[\s,\-–—•|/]+|[\s,\-–—•|/]+$/g, '').trim()
-
-  return { cakeType, parts, gout, topper, extra }
+  return { cakeTypes, parts, genoise, gouts, decoAvancee, extra }
 }
 
-function buildDescription(cakeType: string, parts: string, gout: string, topper: string, extra: string): string {
-  let desc = cakeType || ''
-  if (parts) desc += ` (${parts} parts)`
-  if (gout) desc += desc ? ` ${gout}` : gout
-  if (topper && topper !== 'Sans topper') desc += desc ? ` + ${topper}` : topper
+function buildDescription(
+  cakeTypes: string[], parts: string, genoise: string[], gouts: string[], decoAvancee: boolean, extra: string,
+  cupcakeFlavors?: string[]
+): string {
+  // Separate cupcake types (already formatted as "Cupcakes x6") from others
+  const cupcakeTypes = cakeTypes.filter(ct => ct.toLowerCase().startsWith('cupcakes'))
+  const otherTypes = cakeTypes.filter(ct => !ct.toLowerCase().startsWith('cupcakes'))
+
+  // Build other types with parts
+  const otherParts = otherTypes.map(ct => parts ? `${ct} ${parts}pt` : ct)
+
+  // Build cupcake part with flavors in parentheses
+  const cupcakeStr = cupcakeTypes.map(ct => {
+    if (cupcakeFlavors && cupcakeFlavors.length > 0) {
+      return `${ct} (${cupcakeFlavors.join(' / ')})`
+    }
+    return ct
+  })
+
+  // Combine: "Layer Cake 10pt + Cupcakes x6 (3 Kinder Bueno / 3 Pistache)"
+  const allParts = [...otherParts, ...cupcakeStr]
+  let desc = allParts.join(' + ')
+
+  if (genoise.length && genoise.some(g => g)) desc += ` génoise ${genoise.filter(g => g).join('/')}`
+  if (gouts.length) {
+    const goutsStr = gouts.join(' / ')
+    desc += genoise.length ? ` | ${goutsStr}` : ` ${goutsStr}`
+  }
+  if (decoAvancee) desc += ' Déco+'
   if (extra) desc += desc ? ` — ${extra}` : extra
   return desc.trim()
 }
@@ -674,33 +1123,79 @@ function OrderModal({ order, year, month, onClose, onSave }: {
   const isEdit = !!order
   const today = `${year}-${String(month).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
 
-  // Parse existing description into structured fields
-  const parsed = isEdit && order ? parseDescription(order.description) : { cakeType: '', parts: '', gout: '', topper: '', extra: '' }
+  // Load flavors from API
+  const [availableGouts, setAvailableGouts] = useState<string[]>(GOUTS)
+  useEffect(() => {
+    fetch('/api/flavors').then(r => r.json()).then((flavors: { name: string }[]) => {
+      if (flavors.length > 0) setAvailableGouts(flavors.map(f => f.name))
+    }).catch(() => {})
+  }, [])
+
+  const parsed = isEdit && order ? parseDescription(order.description) : {
+    cakeTypes: [] as string[], parts: '', genoise: [] as string[], gouts: [] as string[], decoAvancee: false, extra: ''
+  }
 
   const [form, setForm] = useState({
     orderDate: order?.orderDate || today,
     clientName: order?.clientName || '',
-    cakeType: parsed.cakeType,
+    instagram: (() => {
+      if (!order?.notes) return ''
+      const match = order.notes.match(/@[\w.]+/)
+      return match ? match[0] : ''
+    })(),
+    cakeTypes: parsed.cakeTypes,
     parts: parsed.parts,
-    gout: parsed.gout,
-    topper: parsed.topper,
+    genoise: parsed.genoise,
+    gouts: parsed.gouts,
+    decoAvancee: parsed.decoAvancee,
     extraDesc: parsed.extra,
     price: order?.price || 0,
     deliveryFee: order?.deliveryFee || 0,
+    hasDelivery: (order?.deliveryFee || 0) > 0,
     firstPayment: order?.firstPayment || 0,
-    firstPaymentMethod: order?.firstPaymentMethod || 'X',
+    firstPaymentMethod: order?.firstPaymentMethod || 'Wero',
     balancePaid: order?.balancePaid || false,
     balancePaymentMethod: order?.balancePaymentMethod || 'X',
     status: order?.status || 'A faire',
   })
   const [saving, setSaving] = useState(false)
-  const [customGout, setCustomGout] = useState('')
-  const [customTopper, setCustomTopper] = useState('')
+  const [customCakeType, setCustomCakeType] = useState('')
 
-  const total = form.price + form.deliveryFee
+  // Cupcake lines: each line has a quantity and a flavor
+  const [cupcakeLines, setCupcakeLines] = useState<{ qty: number; flavor: string }[]>(() => {
+    // Parse existing cupcake description if editing
+    if (isEdit && order?.description?.includes('Cupcakes')) {
+      const cupcakeMatch = order.description.match(/Cupcakes\s*x?(\d+)/i)
+      if (cupcakeMatch) {
+        // Try to parse lines like "6 Vanille / 6 Chocolat"
+        return [{ qty: parseInt(cupcakeMatch[1]) || 6, flavor: '' }]
+      }
+    }
+    return [{ qty: 6, flavor: '' }]
+  })
+
+  const isCupcakeSelected = form.cakeTypes.some(ct => ct === 'Cupcakes')
+  const totalCupcakes = cupcakeLines.reduce((s, l) => s + l.qty, 0)
+
+  const total = form.price + (form.hasDelivery ? form.deliveryFee : 0)
   const remaining = form.balancePaid ? 0 : total - form.firstPayment
 
-  const description = buildDescription(form.cakeType, form.parts, form.gout, form.topper, form.extraDesc)
+  // Replace "Autres" with the custom text, and Cupcakes with detailed qty
+  const descCakeTypes = form.cakeTypes.map(ct => {
+    if (ct === 'Autres' && customCakeType) return customCakeType
+    if (ct === 'Cupcakes') return `Cupcakes x${totalCupcakes}`
+    return ct
+  })
+
+  // Cupcake flavors separate from main cake flavors
+  const cupcakeFlavorParts = isCupcakeSelected
+    ? cupcakeLines.filter(l => l.flavor).map(l => `${l.qty} ${l.flavor}`)
+    : []
+
+  const description = buildDescription(
+    descCakeTypes, form.parts, form.genoise, form.gouts,
+    form.decoAvancee, form.extraDesc, cupcakeFlavorParts
+  )
 
   const handleSubmit = async () => {
     if (!form.clientName) return alert('Nom du client requis')
@@ -710,13 +1205,16 @@ function OrderModal({ order, year, month, onClose, onSave }: {
       clientName: form.clientName,
       description,
       price: form.price,
-      deliveryFee: form.deliveryFee,
+      deliveryFee: form.hasDelivery ? form.deliveryFee : 0,
       firstPayment: form.firstPayment,
       firstPaymentMethod: form.firstPaymentMethod,
       balancePaid: form.balancePaid,
       balancePaymentMethod: form.balancePaymentMethod,
       status: form.status,
-      remaining, total, month, year,
+      remaining, total,
+      notes: form.instagram ? `IG: ${form.instagram}` : '',
+      month: (() => { const d = form.orderDate; if (d.includes('-')) return parseInt(d.split('-')[1], 10); return parseInt(d.split('/')[1], 10) })(),
+      year: (() => { const d = form.orderDate; if (d.includes('-')) return parseInt(d.split('-')[0], 10); return parseInt(d.split('/')[2], 10) })(),
     }
 
     if (isEdit) {
@@ -739,6 +1237,24 @@ function OrderModal({ order, year, month, onClose, onSave }: {
 
   const set = (k: string, v: unknown) => setForm(f => ({ ...f, [k]: v }))
 
+  const toggleCakeType = (ct: string) => {
+    setForm(f => ({
+      ...f,
+      cakeTypes: f.cakeTypes.includes(ct)
+        ? f.cakeTypes.filter(t => t !== ct)
+        : [...f.cakeTypes, ct],
+    }))
+  }
+
+  const toggleGenoise = (g: string) => {
+    setForm(f => ({
+      ...f,
+      genoise: f.genoise.includes(g)
+        ? f.genoise.filter(x => x !== g)
+        : [...f.genoise, g],
+    }))
+  }
+
   return (
     <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
       <div className="modal-content" style={{ maxWidth: 560 }}>
@@ -746,124 +1262,236 @@ function OrderModal({ order, year, month, onClose, onSave }: {
           {isEdit ? 'Modifier la commande' : 'Nouvelle commande'}
         </h2>
 
-        <div>
-          <label className="form-label">Date</label>
-          <input className="form-input" type="date" value={form.orderDate} onChange={e => set('orderDate', e.target.value)} />
+        {/* Date + Client */}
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div>
+            <label className="form-label">Date</label>
+            <input className="form-input" type="date" value={form.orderDate} onChange={e => set('orderDate', e.target.value)} />
+          </div>
+          <div>
+            <label className="form-label">Client</label>
+            <input className="form-input" value={form.clientName} onChange={e => set('clientName', e.target.value)} placeholder="Nom du client" />
+          </div>
+          <div>
+            <label className="form-label">Instagram</label>
+            <div style={{ position: 'relative' }}>
+              <input className="form-input" value={form.instagram}
+                onChange={e => {
+                  let v = e.target.value.trim()
+                  // Auto-extract handle from URL or add @
+                  if (v.includes('instagram.com/')) {
+                    const match = v.match(/instagram\.com\/([^/?]+)/)
+                    v = match ? `@${match[1]}` : v
+                  } else if (v && !v.startsWith('@')) {
+                    v = `@${v}`
+                  }
+                  set('instagram', v)
+                }}
+                placeholder="@pseudo"
+                style={{ paddingRight: form.instagram ? 32 : undefined }}
+              />
+              {form.instagram && (
+                <a href={`https://instagram.com/${form.instagram.replace('@', '')}`}
+                  target="_blank" rel="noopener noreferrer"
+                  style={{
+                    position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
+                    fontSize: '1rem', textDecoration: 'none', lineHeight: 1,
+                  }}
+                  title="Ouvrir le profil Instagram"
+                >📱</a>
+              )}
+            </div>
+          </div>
         </div>
 
-        <div style={{ marginTop: 12 }}>
-          <label className="form-label">Client</label>
-          <input className="form-input" value={form.clientName} onChange={e => set('clientName', e.target.value)} placeholder="Nom du client" />
-        </div>
-
-        <div style={{ marginTop: 12 }}>
+        {/* Type de gâteau (multi-select) */}
+        <div style={{ marginTop: 14 }}>
           <label className="form-label">Type de gâteau</label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-            {['Bento cake', 'Layer cake', 'Cupcakes x6', 'Cupcakes x12', 'Number cake', 'Short cake', 'Entremets', 'Pièce montée', 'Wedding cake'].map(cake => (
-              <button key={cake} type="button"
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {CAKE_TYPES.map(ct => (
+              <button key={ct} type="button"
                 style={{
-                  padding: '5px 12px', borderRadius: 8, fontSize: '0.78rem', fontWeight: 500,
+                  padding: '6px 14px', borderRadius: 8, fontSize: '0.82rem', fontWeight: 500,
                   cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
-                  border: form.cakeType === cake ? '1.5px solid var(--accent-brown)' : '1.5px solid var(--border-color)',
-                  background: form.cakeType === cake ? 'var(--accent-brown)' : 'var(--bg-primary)',
-                  color: form.cakeType === cake ? '#fff' : 'var(--text-primary)',
+                  border: form.cakeTypes.includes(ct) ? '1.5px solid var(--accent-brown)' : '1.5px solid var(--border-color)',
+                  background: form.cakeTypes.includes(ct) ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                  color: form.cakeTypes.includes(ct) ? '#fff' : 'var(--text-primary)',
                 }}
-                onClick={() => set('cakeType', form.cakeType === cake ? '' : cake)}
-              >{cake}</button>
+                onClick={() => toggleCakeType(ct)}
+              >{ct}</button>
             ))}
           </div>
+          {form.cakeTypes.includes('Autres') && (
+            <input className="form-input" style={{ marginTop: 8, fontSize: '0.85rem' }}
+              placeholder="Preciser le type..."
+              value={customCakeType}
+              onChange={e => setCustomCakeType(e.target.value)} />
+          )}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
-          <div>
-            <label className="form-label">Nombre de parts</label>
-            <input className="form-input" type="number" placeholder="Ex: 6, 8, 12, 30..."
-              value={form.parts}
-              onChange={e => set('parts', e.target.value)} />
+        {/* Cupcakes detail */}
+        {isCupcakeSelected && (
+          <div style={{
+            marginTop: 12, padding: 14, borderRadius: 12,
+            background: 'rgba(196,149,106,0.06)', border: '1px solid var(--border-light)',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <label className="form-label" style={{ margin: 0 }}>🧁 Cupcakes — Total : {totalCupcakes}</label>
+              <button type="button" className="btn btn-secondary" style={{ padding: '3px 10px', fontSize: '0.72rem' }}
+                onClick={() => setCupcakeLines([...cupcakeLines, { qty: 6, flavor: '' }])}
+              >+ Ajouter un goût</button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {cupcakeLines.map((line, i) => (
+                <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div style={{ width: 70 }}>
+                    <input className="form-input" type="number" value={line.qty || ''} style={{ textAlign: 'center' }}
+                      onChange={e => {
+                        const updated = [...cupcakeLines]
+                        updated[i].qty = parseInt(e.target.value) || 0
+                        setCupcakeLines(updated)
+                      }}
+                    />
+                  </div>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>×</span>
+                  <select className="form-select" style={{ flex: 1 }} value={line.flavor}
+                    onChange={e => {
+                      const updated = [...cupcakeLines]
+                      updated[i].flavor = e.target.value
+                      setCupcakeLines(updated)
+                    }}>
+                    <option value="">— Goût —</option>
+                    {availableGouts.map(g => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                  {cupcakeLines.length > 1 && (
+                    <button type="button" style={{ background: 'none', border: 'none', color: 'var(--accent-red)', cursor: 'pointer', fontSize: '1rem' }}
+                      onClick={() => setCupcakeLines(cupcakeLines.filter((_, j) => j !== i))}>✕</button>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
-          <div>
-            <label className="form-label">Statut</label>
-            <select className="form-select" value={form.status} onChange={e => set('status', e.target.value)}>
-              <option value="A faire">A faire</option>
-              <option value="OK">OK</option>
-              <option value="Annulé">Annulé</option>
-              <option value="X">X (Annulé)</option>
-            </select>
-          </div>
-        </div>
+        )}
 
-        {/* Goût */}
+        {/* Détails si un type est sélectionné */}
+        {form.cakeTypes.length > 0 && (
+          <div style={{
+            marginTop: 12, padding: 14, borderRadius: 12,
+            background: 'rgba(139,111,71,0.04)', border: '1px solid var(--border-light)',
+          }}>
+            {/* Nombre de parts */}
+            <div>
+              <label className="form-label">Nombre de parts</label>
+              <input className="form-input" type="number" placeholder="Ex: 6, 8, 12, 30..."
+                value={form.parts}
+                onChange={e => set('parts', e.target.value)} />
+            </div>
+
+            {/* Génoise */}
+            <div style={{ marginTop: 10 }}>
+              <label className="form-label">Génoise</label>
+              <div style={{ display: 'flex', gap: 12 }}>
+                {['Vanille', 'Chocolat'].map(g => (
+                  <label key={g} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.88rem' }}>
+                    <input type="checkbox" className="checkbox-custom"
+                      checked={form.genoise.includes(g)}
+                      onChange={() => toggleGenoise(g)} />
+                    {g}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Goûts (multi-select) */}
+            <div style={{ marginTop: 10 }}>
+              <label className="form-label">Goût(s) {form.gouts.length > 0 && <span style={{ color: 'var(--accent-gold)', fontWeight: 400 }}>({form.gouts.length})</span>}</label>
+              {/* En attente de goût toggle */}
+              <div style={{ marginBottom: 8 }}>
+                <button type="button"
+                  style={{
+                    padding: '5px 12px', borderRadius: 8, fontSize: '0.78rem', fontWeight: 600,
+                    cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
+                    border: form.gouts.includes('En attente') ? '1.5px solid var(--accent-red)' : '1.5px solid var(--border-color)',
+                    background: form.gouts.includes('En attente') ? 'var(--accent-red)' : 'white',
+                    color: form.gouts.includes('En attente') ? '#fff' : 'var(--text-secondary)',
+                  }}
+                  onClick={() => setForm(f => ({
+                    ...f,
+                    gouts: f.gouts.includes('En attente')
+                      ? f.gouts.filter(x => x !== 'En attente')
+                      : ['En attente']
+                  }))}
+                >⏳ En attente de goût</button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6, opacity: form.gouts.includes('En attente') ? 0.3 : 1, pointerEvents: form.gouts.includes('En attente') ? 'none' : 'auto' }}>
+                {availableGouts.slice(0, 10).map(g => {
+                  const selected = form.gouts.includes(g)
+                  return (
+                    <button key={g} type="button"
+                      style={{
+                        padding: '4px 10px', borderRadius: 8, fontSize: '0.75rem', fontWeight: 500,
+                        cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
+                        border: selected ? '1.5px solid var(--accent-gold)' : '1.5px solid var(--border-color)',
+                        background: selected ? 'var(--accent-gold)' : 'white',
+                        color: selected ? '#fff' : 'var(--text-primary)',
+                      }}
+                      onClick={() => setForm(f => ({
+                        ...f,
+                        gouts: f.gouts.includes(g) ? f.gouts.filter(x => x !== g) : [...f.gouts, g]
+                      }))}
+                    >{g}</button>
+                  )
+                })}
+              </div>
+              <select className="form-select" style={{ fontSize: '0.82rem', opacity: form.gouts.includes('En attente') ? 0.3 : 1 }}
+                value=""
+                disabled={form.gouts.includes('En attente')}
+                onChange={e => {
+                  const v = e.target.value
+                  if (v && !form.gouts.includes(v)) {
+                    setForm(f => ({ ...f, gouts: [...f.gouts, v] }))
+                  }
+                }}>
+                <option value="">— Ajouter un goût —</option>
+                {availableGouts.filter(g => !form.gouts.includes(g)).map(g => <option key={g} value={g}>{g}</option>)}
+              </select>
+              {form.gouts.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                  {form.gouts.map(g => (
+                    <span key={g} style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 4,
+                      padding: '3px 8px', borderRadius: 6, fontSize: '0.72rem',
+                      background: 'var(--accent-gold)', color: '#fff', fontWeight: 500,
+                    }}>
+                      {g}
+                      <button type="button" onClick={() => setForm(f => ({ ...f, gouts: f.gouts.filter(x => x !== g) }))}
+                        style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', padding: 0, fontSize: '0.85rem', lineHeight: 1 }}>×</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Déco avancée */}
+            <div style={{ marginTop: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem' }}>
+                <input type="checkbox" className="checkbox-custom"
+                  checked={form.decoAvancee}
+                  onChange={e => set('decoAvancee', e.target.checked)} />
+                <span style={{ fontWeight: 500 }}>Déco avancée</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Notes */}
         <div style={{ marginTop: 12 }}>
-          <label className="form-label">Goût</label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
-            {GOUTS.slice(0, 12).map(g => (
-              <button key={g} type="button"
-                style={{
-                  padding: '4px 10px', borderRadius: 8, fontSize: '0.75rem', fontWeight: 500,
-                  cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
-                  border: form.gout === g ? '1.5px solid var(--accent-gold)' : '1.5px solid var(--border-color)',
-                  background: form.gout === g ? 'var(--accent-gold)' : 'var(--bg-primary)',
-                  color: form.gout === g ? '#fff' : 'var(--text-primary)',
-                }}
-                onClick={() => set('gout', form.gout === g ? '' : g)}
-              >{g}</button>
-            ))}
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <select className="form-select" style={{ flex: 1, fontSize: '0.82rem' }}
-              value={GOUTS.includes(form.gout) ? form.gout : (form.gout ? '__custom__' : '')}
-              onChange={e => {
-                if (e.target.value === '__custom__') { set('gout', customGout) }
-                else { set('gout', e.target.value) }
-              }}>
-              <option value="">— Autre goût —</option>
-              {GOUTS.map(g => <option key={g} value={g}>{g}</option>)}
-              <option value="__custom__">Personnalisé...</option>
-            </select>
-            {!GOUTS.includes(form.gout) && form.gout && (
-              <input className="form-input" style={{ flex: 1, fontSize: '0.82rem' }}
-                value={form.gout} onChange={e => set('gout', e.target.value)}
-                placeholder="Goût personnalisé" />
-            )}
-            {customGout !== undefined && !GOUTS.includes(form.gout) && !form.gout && (
-              <input className="form-input" style={{ flex: 1, fontSize: '0.82rem' }}
-                value={customGout} onChange={e => { setCustomGout(e.target.value); set('gout', e.target.value) }}
-                placeholder="Goût personnalisé" />
-            )}
-          </div>
-        </div>
-
-        {/* Topper */}
-        <div style={{ marginTop: 12 }}>
-          <label className="form-label">Topper / Décoration</label>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <select className="form-select" style={{ flex: 1, fontSize: '0.82rem' }}
-              value={TOPPERS.includes(form.topper) ? form.topper : (form.topper ? '__custom__' : '')}
-              onChange={e => {
-                if (e.target.value === '__custom__') { set('topper', customTopper || '') }
-                else { set('topper', e.target.value) }
-              }}>
-              <option value="">— Choisir —</option>
-              {TOPPERS.map(t => <option key={t} value={t}>{t}</option>)}
-              <option value="__custom__">Personnalisé...</option>
-            </select>
-            {((!TOPPERS.includes(form.topper) && form.topper) || customTopper) && (
-              <input className="form-input" style={{ flex: 1, fontSize: '0.82rem' }}
-                value={!TOPPERS.includes(form.topper) ? form.topper : customTopper}
-                onChange={e => { setCustomTopper(e.target.value); set('topper', e.target.value) }}
-                placeholder="Topper personnalisé" />
-            )}
-          </div>
-        </div>
-
-        {/* Extra description */}
-        <div style={{ marginTop: 12 }}>
-          <label className="form-label">Notes / détails supplémentaires</label>
+          <label className="form-label">Notes / détails</label>
           <input className="form-input" value={form.extraDesc} onChange={e => set('extraDesc', e.target.value)}
-            placeholder="Ex: inscription, détails déco, thème..." />
+            placeholder="Ex: inscription, thème, détails..." />
         </div>
 
-        {/* Preview */}
+        {/* Aperçu */}
         {description && (
           <div style={{
             marginTop: 10, padding: '8px 12px', borderRadius: 8,
@@ -873,38 +1501,72 @@ function OrderModal({ order, year, month, onClose, onSave }: {
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+        {/* Prix + Acompte */}
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 14 }}>
           <div>
             <label className="form-label">Prix (€)</label>
             <input className="form-input" type="number" value={form.price || ''} onChange={e => set('price', parseFloat(e.target.value) || 0)} />
           </div>
           <div>
-            <label className="form-label">Frais de livraison (€)</label>
-            <input className="form-input" type="number" value={form.deliveryFee || ''} onChange={e => set('deliveryFee', parseFloat(e.target.value) || 0)} />
+            <label className="form-label">Acompte (€)</label>
+            <input className="form-input" type="number" value={form.firstPayment || ''}
+              onChange={e => set('firstPayment', parseFloat(e.target.value) || 0)} />
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
-          <div>
-            <label className="form-label">1er paiement (€)</label>
-            <input className="form-input" type="number" value={form.firstPayment || ''} onChange={e => set('firstPayment', parseFloat(e.target.value) || 0)} />
+        {/* Moyen de paiement acompte */}
+        {form.firstPayment > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <label className="form-label">Moyen de paiement acompte</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {PAYMENT_METHODS.filter(m => m !== 'X').map(m => (
+                <button key={m} type="button"
+                  style={{
+                    padding: '5px 12px', borderRadius: 8, fontSize: '0.78rem', fontWeight: 500,
+                    cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
+                    border: form.firstPaymentMethod === m ? '1.5px solid var(--accent-brown)' : '1.5px solid var(--border-color)',
+                    background: form.firstPaymentMethod === m ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                    color: form.firstPaymentMethod === m ? '#fff' : 'var(--text-primary)',
+                  }}
+                  onClick={() => set('firstPaymentMethod', m)}
+                >{m}</button>
+              ))}
+            </div>
           </div>
-          <div>
-            <label className="form-label">Moyen 1er paiement</label>
-            <select className="form-select" value={form.firstPaymentMethod} onChange={e => set('firstPaymentMethod', e.target.value)}>
-              {PAYMENT_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </div>
+        )}
+
+        {/* Livraison */}
+        <div style={{ marginTop: 12 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem' }}>
+            <input type="checkbox" className="checkbox-custom"
+              checked={form.hasDelivery}
+              onChange={e => set('hasDelivery', e.target.checked)} />
+            <span style={{ fontWeight: 500 }}>Livraison</span>
+          </label>
+          {form.hasDelivery && (
+            <div style={{ marginTop: 8 }}>
+              <label className="form-label">Frais de livraison (€)</label>
+              <input className="form-input" type="number" value={form.deliveryFee || ''}
+                onChange={e => set('deliveryFee', parseFloat(e.target.value) || 0)} />
+            </div>
+          )}
         </div>
 
+        {/* Récap */}
         <div style={{
-          marginTop: 16, padding: 12, borderRadius: 8,
+          marginTop: 14, padding: 12, borderRadius: 8,
           background: 'rgba(139,111,71,0.05)', border: '1px solid var(--border-color)',
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
             <span>Total :</span>
             <span style={{ fontWeight: 700, color: 'var(--accent-gold)' }}>{fmt(total)} €</span>
           </div>
+          {form.firstPayment > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+              <span>Acompte ({form.firstPaymentMethod}) :</span>
+              <span style={{ fontWeight: 600, color: 'var(--accent-green)' }}>-{fmt(form.firstPayment)} €</span>
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>Reste à payer :</span>
             <span style={{ fontWeight: 700, color: remaining > 0 ? 'var(--accent-gold)' : 'var(--accent-green)' }}>
@@ -913,17 +1575,21 @@ function OrderModal({ order, year, month, onClose, onSave }: {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {/* Statut + Solde */}
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+          <div>
+            <label className="form-label">Statut</label>
+            <select className="form-select" value={form.status} onChange={e => set('status', e.target.value)}>
+              <option value="A faire">A faire</option>
+              <option value="OK">OK</option>
+              <option value="Annulé">Annulé</option>
+              <option value="X">X (Annulé)</option>
+            </select>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 20 }}>
             <input type="checkbox" className="checkbox-custom" checked={form.balancePaid}
               onChange={e => set('balancePaid', e.target.checked)} />
             <label className="form-label" style={{ margin: 0 }}>Solde payé</label>
-          </div>
-          <div>
-            <label className="form-label">Moyen 2e paiement</label>
-            <select className="form-select" value={form.balancePaymentMethod} onChange={e => set('balancePaymentMethod', e.target.value)}>
-              {PAYMENT_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
           </div>
         </div>
 
@@ -1009,7 +1675,7 @@ function ExpenseModal({ expense, year, month, onClose, onSave }: {
             placeholder="Ex: Courses, Colorant, Boîtes..." />
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
           <div>
             <label className="form-label">Moyen de paiement</label>
             <input className="form-input" value={form.paymentMethod} onChange={e => set('paymentMethod', e.target.value)}
@@ -1114,7 +1780,7 @@ function CancellationModal({ order, onClose, onSave }: {
           <label className="form-label" style={{ margin: 0 }}>Garder l&apos;acompte ({depositAmount} €)</label>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
           <div>
             <label className="form-label">Montant remboursé (€)</label>
             <input className="form-input" type="number" step="0.01" value={form.refundAmount || ''}

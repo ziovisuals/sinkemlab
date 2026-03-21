@@ -1,7 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { DM_Sans, Playfair_Display } from "next/font/google";
 import "./globals.css";
-import Sidebar from "@/src/components/Sidebar";
+import LayoutWrapper from "@/src/components/LayoutWrapper";
 
 const dmSans = DM_Sans({
   subsets: ["latin"],
@@ -18,6 +18,24 @@ const playfair = Playfair_Display({
 export const metadata: Metadata = {
   title: "SinkemLab - Gestion Pâtisserie",
   description: "Application de gestion pour activité de pâtisserie",
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "SinkemLab",
+  },
+  icons: {
+    icon: "/icon-192.png",
+    apple: "/icon-192.png",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  themeColor: "#3d2b1f",
 };
 
 export default function RootLayout({
@@ -27,13 +45,24 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="fr">
+      <head>
+        <link rel="apple-touch-icon" href="/icon-192.png" />
+      </head>
       <body className={`${dmSans.variable} ${playfair.variable} antialiased`}>
-        <div style={{ display: 'flex', minHeight: '100vh' }}>
-          <Sidebar />
-          <main style={{ flex: 1, marginLeft: 250, padding: '28px 36px', minHeight: '100vh' }}>
-            {children}
-          </main>
-        </div>
+        <LayoutWrapper>
+          {children}
+        </LayoutWrapper>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              if ('serviceWorker' in navigator) {
+                window.addEventListener('load', () => {
+                  navigator.serviceWorker.register('/sw.js').catch(() => {});
+                });
+              }
+            `,
+          }}
+        />
       </body>
     </html>
   );

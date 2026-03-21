@@ -76,6 +76,14 @@ export default function ClientDetailPage() {
   const [phoneValue, setPhoneValue] = useState('')
   const [instagramValue, setInstagramValue] = useState('')
   const [notesValue, setNotesValue] = useState('')
+  const [isMobile, setIsMobile] = useState(false)
+
+  useEffect(() => {
+    const check = () => setIsMobile(window.innerWidth < 768)
+    check()
+    window.addEventListener('resize', check)
+    return () => window.removeEventListener('resize', check)
+  }, [])
 
   const fetchClient = useCallback(async () => {
     setLoading(true)
@@ -104,7 +112,21 @@ export default function ClientDetailPage() {
   }
 
   const fmt = (n: number) => n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const fmtDate = (d: string) => new Date(d).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })
+  const fmtDate = (d: string) => {
+    if (!d) return '-'
+    // Handle both YYYY-MM-DD and DD/MM/YYYY
+    let date: Date
+    if (d.includes('-')) {
+      date = new Date(d + 'T00:00:00')
+    } else if (d.includes('/')) {
+      const [day, month, year] = d.split('/')
+      date = new Date(parseInt(year), parseInt(month) - 1, parseInt(day))
+    } else {
+      return d
+    }
+    if (isNaN(date.getTime())) return d
+    return date.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })
+  }
 
   if (loading) {
     return (
@@ -164,7 +186,7 @@ export default function ClientDetailPage() {
       {/* Contact info */}
       <div className="card" style={{ marginBottom: 24 }}>
         <h3 style={{ margin: '0 0 16px', fontSize: '1rem' }}>Informations de contact</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
           {/* Phone */}
           <div>
             <label className="form-label">Telephone</label>
@@ -297,7 +319,7 @@ export default function ClientDetailPage() {
       </div>
 
       {/* Stats grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 24 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 16, marginBottom: 24 }}>
         <div className="card" style={{ textAlign: 'center', padding: '20px 16px' }}>
           <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: 4 }}>
             Commandes
@@ -350,7 +372,7 @@ export default function ClientDetailPage() {
             <tbody>
               {client.orders.map(order => (
                 <tr key={order.id}>
-                  <td>{fmtDate(order.date)}</td>
+                  <td>{fmtDate(order.orderDate)}</td>
                   <td>{order.description}</td>
                   <td style={{ textAlign: 'right' }}>{fmt(order.price)} &euro;</td>
                   <td style={{ textAlign: 'center' }}>

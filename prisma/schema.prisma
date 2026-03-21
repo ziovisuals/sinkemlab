@@ -138,3 +138,39 @@ model PackagingItem {
   name     String
   unitCost Float  @default(0)
 }
+
+model Flavor {
+  id       Int    @id @default(autoincrement())
+  name     String @unique
+  position Int    @default(0)
+}
+
+model ReminderTemplate {
+  id        Int      @id @default(autoincrement())
+  ruleType  String   @unique
+  template  String   @default("")
+  updatedAt DateTime @updatedAt
+}
+
+model ReminderRule {
+  id          Int     @id @default(autoincrement())
+  name        String
+  type        String
+  daysBefore  Int     @default(7)
+  enabled     Boolean @default(true)
+  message     String  @default("")
+  position    Int     @default(0)
+}
+
+model ReminderAlert {
+  id          Int      @id @default(autoincrement())
+  orderId     Int
+  ruleId      Int
+  ruleName    String
+  alertDate   String
+  status      String   @default("pending")
+  dismissedAt String?
+  createdAt   DateTime @default(now())
+
+  @@unique([orderId, ruleId])
+}

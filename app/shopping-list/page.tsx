@@ -69,6 +69,14 @@ export default function ShoppingListPage() {
   const [period, setPeriod] = useState<'week' | 'month' | 'all'>('week')
   const [loading, setLoading] = useState(true)
   const [expandedItem, setExpandedItem] = useState<string | null>(null)
+  const [isMobile, setIsMobile] = useState(false)
+
+  useEffect(() => {
+    const check = () => setIsMobile(window.innerWidth < 768)
+    check()
+    window.addEventListener('resize', check)
+    return () => window.removeEventListener('resize', check)
+  }, [])
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -111,9 +119,9 @@ export default function ShoppingListPage() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
         <h1 style={{ margin: 0, fontSize: '1.6rem' }}>Liste de courses</h1>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {[
             { value: 'week' as const, label: '7 jours' },
             { value: 'month' as const, label: 'Ce mois' },
@@ -154,7 +162,7 @@ export default function ShoppingListPage() {
                   Commandes à préparer ({upcomingOrders.length})
                 </h3>
               </div>
-              <div style={{ maxHeight: 200, overflowY: 'auto' }}>
+              <div style={{ maxHeight: 200, overflowY: 'auto', overflowX: 'auto' }}>
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -362,6 +370,7 @@ export default function ShoppingListPage() {
       {showRecipeManager && (
         <RecipeManager
           recipes={recipes}
+          isMobile={isMobile}
           onClose={() => { setShowRecipeManager(false); fetchData() }}
         />
       )}
@@ -371,6 +380,7 @@ export default function ShoppingListPage() {
           shoppingList={shoppingList}
           specialItems={specialItems}
           checkedItems={checkedItems}
+          isMobile={isMobile}
           onClose={() => setShowExport(false)}
         />
       )}
@@ -378,11 +388,11 @@ export default function ShoppingListPage() {
   )
 }
 
-function ExportModal({ shoppingList, specialItems, checkedItems, onClose }: {
-  shoppingList: ShoppingItem[]; specialItems: SpecialItem[]; checkedItems: Set<string>; onClose: () => void
+function ExportModal({ shoppingList, specialItems, checkedItems, isMobile, onClose }: {
+  shoppingList: ShoppingItem[]; specialItems: SpecialItem[]; checkedItems: Set<string>; isMobile: boolean; onClose: () => void
 }) {
   const [excludedItems, setExcludedItems] = useState<Set<string>>(new Set(checkedItems))
-  const [copied, setCopied] = useState(false)
+  const [showPreview, setShowPreview] = useState(false)
 
   const toggleExclude = (ingredient: string) => {
     setExcludedItems(prev => {
@@ -417,15 +427,16 @@ function ExportModal({ shoppingList, specialItems, checkedItems, onClose }: {
     return text
   }
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(generateText())
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const handleWhatsApp = () => {
+    const text = generateText()
+    const phone = '33622810921'
+    const url = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
+    window.open(url, '_blank')
   }
 
   return (
-    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal-content" style={{ maxWidth: 520 }}>
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()} style={isMobile ? { padding: 16, overflowY: 'auto' } : undefined}>
+      <div className="modal-content" style={{ maxWidth: 520, ...(isMobile ? { margin: 0, maxHeight: '100%' } : {}) }}>
         <h2 style={{ margin: '0 0 6px', fontSize: '1.2rem' }}>Exporter la liste</h2>
         <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
           Décoche ce que tu as déjà, puis copie la liste restante.
@@ -473,21 +484,31 @@ function ExportModal({ shoppingList, specialItems, checkedItems, onClose }: {
           )}
         </div>
 
-        {/* Preview */}
-        <div style={{
-          padding: '10px 14px', borderRadius: 8, background: 'var(--bg-primary)',
-          fontSize: '0.78rem', fontFamily: 'monospace', whiteSpace: 'pre-wrap',
-          maxHeight: 160, overflowY: 'auto', marginBottom: 16, lineHeight: 1.5,
-          border: '1px solid var(--border-color)',
-        }}>
-          {generateText()}
-        </div>
+        {/* Preview toggle */}
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ fontSize: '0.75rem', marginBottom: showPreview ? 8 : 16, width: '100%' }}
+          onClick={() => setShowPreview(!showPreview)}
+        >
+          {showPreview ? '▲ Masquer l\'aperçu' : '▼ Voir l\'aperçu du message'}
+        </button>
+        {showPreview && (
+          <div style={{
+            padding: '10px 14px', borderRadius: 8, background: 'var(--bg-primary)',
+            fontSize: '0.78rem', fontFamily: 'monospace', whiteSpace: 'pre-wrap',
+            maxHeight: 160, overflowY: 'auto', marginBottom: 16, lineHeight: 1.5,
+            border: '1px solid var(--border-color)',
+          }}>
+            {generateText()}
+          </div>
+        )}
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button className="btn btn-secondary" onClick={onClose}>Fermer</button>
-          <button className="btn btn-primary" onClick={handleCopy}
-            style={{ minWidth: 120 }}>
-            {copied ? '✓ Copié !' : '📋 Copier la liste'}
+          <button className="btn btn-primary" onClick={handleWhatsApp}
+            style={{ minWidth: 120, background: '#25D366' }}>
+            📲 Envoyer sur WhatsApp
           </button>
         </div>
       </div>
@@ -495,7 +516,7 @@ function ExportModal({ shoppingList, specialItems, checkedItems, onClose }: {
   )
 }
 
-function RecipeManager({ recipes, onClose }: { recipes: Recipe[]; onClose: () => void }) {
+function RecipeManager({ recipes, isMobile, onClose }: { recipes: Recipe[]; isMobile: boolean; onClose: () => void }) {
   const [selectedCake, setSelectedCake] = useState(CAKE_TYPES[0])
   const [localRecipes, setLocalRecipes] = useState(recipes)
   const [newIngredient, setNewIngredient] = useState('')
@@ -529,8 +550,8 @@ function RecipeManager({ recipes, onClose }: { recipes: Recipe[]; onClose: () =>
   }
 
   return (
-    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal-content" style={{ maxWidth: 600 }}>
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()} style={isMobile ? { padding: 16, overflowY: 'auto' } : undefined}>
+      <div className="modal-content" style={{ maxWidth: 600, ...(isMobile ? { margin: 0, maxHeight: '100%' } : {}) }}>
         <h2 style={{ margin: '0 0 20px', fontSize: '1.3rem' }}>Gérer les recettes</h2>
 
         <div style={{ marginBottom: 16 }}>
@@ -568,7 +589,7 @@ function RecipeManager({ recipes, onClose }: { recipes: Recipe[]; onClose: () =>
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', marginBottom: 20 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', marginBottom: 20, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
           <div style={{ flex: 2 }}>
             <label className="form-label">Ingrédient</label>
             <input className="form-input" value={newIngredient} onChange={e => setNewIngredient(e.target.value)}

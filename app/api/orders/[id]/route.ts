@@ -6,7 +6,7 @@ type RouteParams = { params: Promise<{ id: string }> }
 const ALLOWED_FIELDS = [
   'orderDate', 'clientName', 'description', 'price', 'deliveryFee',
   'firstPayment', 'firstPaymentMethod', 'remaining', 'balancePaid',
-  'balancePaymentMethod', 'status', 'total', 'month', 'year',
+  'balancePaymentMethod', 'status', 'total', 'notes', 'month', 'year',
   // Cancellation fields
   'cancellationReason', 'cancellationDate', 'depositKept', 'refundAmount',
   'refundDate', 'refundMethod',
