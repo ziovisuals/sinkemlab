@@ -96,6 +96,8 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [selectedDayPopup, setSelectedDayPopup] = useState<number | null>(null)
+  const [quickValidate, setQuickValidate] = useState<Order | null>(null)
+  const [quickSaving, setQuickSaving] = useState(false)
   const [isMobile, setIsMobile] = useState(false)
 
   useEffect(() => {
@@ -152,13 +154,33 @@ export default function DashboardPage() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (selectedOrder) setSelectedOrder(null)
+        if (quickValidate) setQuickValidate(null)
+        else if (selectedOrder) setSelectedOrder(null)
         else if (selectedDayPopup !== null) setSelectedDayPopup(null)
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectedOrder, selectedDayPopup])
+  }, [selectedOrder, selectedDayPopup, quickValidate])
+
+  const quickAction = useCallback(async (id: number, patch: Record<string, unknown>) => {
+    setQuickSaving(true)
+    try {
+      const res = await fetch(`/api/orders/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      if (!res.ok) throw new Error('Patch failed')
+      await fetchData()
+      setQuickValidate(null)
+    } catch (e) {
+      console.error(e)
+      alert('Erreur, réessaye')
+    } finally {
+      setQuickSaving(false)
+    }
+  }, [fetchData])
 
   // --- Derived Data ---
 
@@ -319,7 +341,18 @@ export default function DashboardPage() {
                   onMouseLeave={e => { e.currentTarget.style.background = 'rgba(139,111,71,0.04)' }}
                 >
                   <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                    <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>{order.clientName}</span>
+                    <button
+                      type="button"
+                      onClick={e => { e.stopPropagation(); setQuickValidate(order) }}
+                      title="Valider rapidement"
+                      style={{
+                        background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                        font: 'inherit', color: 'var(--accent-brown)', fontWeight: 600,
+                        fontSize: '0.82rem', textDecoration: 'underline',
+                        textDecorationColor: 'rgba(139,111,71,0.35)',
+                        textUnderlineOffset: 3,
+                      }}
+                    >{order.clientName}</button>
                     <span style={{ color: 'var(--text-secondary)', margin: '0 6px', fontSize: '0.78rem' }}>&mdash;</span>
                     <span style={{ fontSize: '0.78rem' }}>{shortDescription(order.description)}</span>
                   </div>
@@ -809,6 +842,113 @@ export default function DashboardPage() {
           onNavigate={setSelectedOrder}
         />
       )}
+
+      {/* Quick-validate popup (today's orders) */}
+      {quickValidate && (
+        <QuickValidateModal
+          order={quickValidate}
+          saving={quickSaving}
+          onClose={() => setQuickValidate(null)}
+          onAction={patch => quickAction(quickValidate.id, patch)}
+        />
+      )}
+    </div>
+  )
+}
+
+function QuickValidateModal({ order, saving, onClose, onAction }: {
+  order: Order
+  saving: boolean
+  onClose: () => void
+  onAction: (patch: Record<string, unknown>) => void
+}) {
+  const remaining = order.balancePaid ? 0 : Math.max(0, order.total - order.firstPayment)
+  const alreadyDone = order.status?.toLowerCase() === 'ok'
+  const methods = ['Espèce', 'Wero', 'PayPal', 'Lydia', 'Revolut']
+
+  return (
+    <div
+      onClick={e => e.target === e.currentTarget && onClose()}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        zIndex: 1100, backdropFilter: 'blur(4px)', padding: 16,
+      }}
+    >
+      <div style={{
+        background: 'var(--bg-card)', borderRadius: 18, padding: 22,
+        maxWidth: 380, width: '100%', boxShadow: '0 24px 64px rgba(0,0,0,0.25)',
+        fontFamily: 'var(--font-dm-sans), sans-serif',
+      }}>
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+            Valider rapidement
+          </div>
+          <h3 style={{ margin: '4px 0 2px', fontSize: '1.15rem' }}>{order.clientName}</h3>
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            {parseDescriptionShort(order.description)} &mdash; <strong>{order.total.toFixed(0)} €</strong>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={saving || alreadyDone}
+          onClick={() => onAction({ status: 'OK' })}
+          style={{
+            width: '100%', padding: '10px 14px', borderRadius: 10,
+            background: alreadyDone ? 'rgba(107,158,125,0.18)' : 'var(--accent-green, #6b9e7d)',
+            color: alreadyDone ? 'var(--accent-green, #6b9e7d)' : '#fff',
+            border: 'none', cursor: saving || alreadyDone ? 'default' : 'pointer',
+            fontWeight: 600, fontSize: '0.95rem', marginBottom: 12,
+          }}
+        >
+          {alreadyDone ? '✅ Déjà fait' : '✅ Marquer fait'}
+        </button>
+
+        {remaining > 0 && (
+          <>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: 6 }}>
+              Solde à encaisser : <strong>{remaining.toFixed(0)} €</strong> — choisis le moyen de paiement (marque aussi fait)
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {methods.map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={saving}
+                  onClick={() => onAction({
+                    status: 'OK',
+                    balancePaid: true,
+                    balancePaymentMethod: m,
+                    remaining: 0,
+                  })}
+                  style={{
+                    padding: '6px 12px', borderRadius: 8,
+                    border: '1.5px solid var(--border-color)', background: 'var(--bg-primary)',
+                    cursor: saving ? 'default' : 'pointer', fontSize: '0.82rem', fontWeight: 500,
+                  }}
+                >{m}</button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {remaining === 0 && !alreadyDone && (
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 6 }}>
+            Solde déjà encaissé — il ne reste plus qu&apos;à valider.
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+          <button type="button" onClick={onClose} disabled={saving}
+            style={{
+              background: 'none', border: 'none', cursor: saving ? 'default' : 'pointer',
+              color: 'var(--text-secondary)', fontSize: '0.85rem', padding: '4px 10px',
+            }}>
+            Fermer
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

@@ -21,6 +21,29 @@ type Category = {
   name: string
   percentage: number
   order: number
+  amountType?: 'PCT' | 'FIXED'
+  fixedAmount?: number | null
+  scope?: 'ALL' | 'MONTH'
+  scopeMonth?: number | null
+  scopeYear?: number | null
+}
+
+const MONTHS_FR_FULL = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre']
+
+function applicableCategoriesFor(cats: Category[], month: number, year: number) {
+  return cats.filter(c => {
+    if ((c.scope ?? 'ALL') !== 'MONTH') return true
+    return c.scopeMonth === month && c.scopeYear === year
+  })
+}
+
+function computeCategoryAmount(cat: Category, profit: number, applicableSet: Category[]) {
+  const totalFixed = applicableSet
+    .filter(c => c.amountType === 'FIXED')
+    .reduce((s, c) => s + (c.fixedAmount || 0), 0)
+  if (cat.amountType === 'FIXED') return Math.round(cat.fixedAmount || 0)
+  const remainingForPct = Math.max(0, profit - totalFixed)
+  return Math.round(remainingForPct * (cat.percentage || 0) / 100)
 }
 
 export default function BilanPage() {
@@ -178,7 +201,7 @@ export default function BilanPage() {
         <table className="data-table">
           <thead>
             <tr>
-              <th>%</th>
+              <th>Part</th>
               <th>Catégorie</th>
               {MONTHS.map(m => <th key={m} style={{ textAlign: 'center' }}>{m}</th>)}
               <th style={{ textAlign: 'center', color: 'var(--accent-gold)' }}>TOTAL</th>
@@ -186,11 +209,18 @@ export default function BilanPage() {
           </thead>
           <tbody>
             {categories.map(cat => {
-              const amounts = stats.map(m => Math.round(m.profit * cat.percentage / 100))
+              const amounts = stats.map(m => {
+                const monthCats = applicableCategoriesFor(categories, m.month, year)
+                if (!monthCats.find(c => c.id === cat.id)) return 0
+                return computeCategoryAmount(cat, m.profit, monthCats)
+              })
               const total = amounts.reduce((s, a) => s + a, 0)
+              const isFixed = cat.amountType === 'FIXED'
               return (
                 <tr key={cat.id}>
-                  <td style={{ color: 'var(--accent-gold)', fontWeight: 600 }}>{cat.percentage}%</td>
+                  <td style={{ color: 'var(--accent-gold)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                    {isFixed ? `${fmt(cat.fixedAmount || 0)} €` : `${cat.percentage}%`}
+                  </td>
                   <td style={{ fontWeight: 600 }}>{cat.name}</td>
                   {amounts.map((a, i) => (
                     <td key={i} style={{ textAlign: 'center' }}>{a || '-'}</td>
@@ -251,13 +281,33 @@ export default function BilanPage() {
 }
 
 function DistributionModal({ categories: initial, onClose }: { categories: Category[], onClose: () => void }) {
-  const [cats, setCats] = useState(initial.map(c => ({ ...c })))
+  const [cats, setCats] = useState<Category[]>(initial.map(c => ({
+    amountType: 'PCT', scope: 'ALL', fixedAmount: null, scopeMonth: null, scopeYear: null,
+    ...c,
+  })))
   const [saving, setSaving] = useState(false)
+  const currentYear = new Date().getFullYear()
 
-  const totalPct = cats.reduce((s, c) => s + c.percentage, 0)
+  const totalPct = cats
+    .filter(c => (c.amountType ?? 'PCT') === 'PCT')
+    .reduce((s, c) => s + (Number(c.percentage) || 0), 0)
+  const pctValid = Math.abs(totalPct - 100) < 0.01
+
+  const update = (i: number, patch: Partial<Category>) => {
+    setCats(prev => prev.map((c, j) => (j === i ? { ...c, ...patch } : c)))
+  }
 
   const handleSave = async () => {
-    if (Math.abs(totalPct - 100) > 0.01) return alert('Les pourcentages doivent totaliser 100%')
+    if (!pctValid) return alert('Les pourcentages des catégories en % doivent totaliser 100%')
+    // Validate fixed amounts and scoped fields
+    for (const c of cats) {
+      if (c.amountType === 'FIXED' && (c.fixedAmount == null || isNaN(Number(c.fixedAmount)))) {
+        return alert(`La catégorie "${c.name || '(sans nom)'}" est en € fixe mais le montant est vide`)
+      }
+      if (c.scope === 'MONTH' && (!c.scopeMonth || !c.scopeYear)) {
+        return alert(`La catégorie "${c.name || '(sans nom)'}" est limitée à un mois mais ne précise pas lequel`)
+      }
+    }
     setSaving(true)
     await fetch('/api/distribution/categories', {
       method: 'PUT',
@@ -270,49 +320,146 @@ function DistributionModal({ categories: initial, onClose }: { categories: Categ
 
   return (
     <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal-content">
-        <h2 style={{ margin: '0 0 20px', fontSize: '1.3rem' }}>Gérer la répartition</h2>
+      <div className="modal-content" style={{ maxWidth: 640 }}>
+        <h2 style={{ margin: '0 0 8px', fontSize: '1.3rem' }}>Gérer la répartition</h2>
+        <p style={{ margin: '0 0 18px', fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+          Les sommes en <strong>€ fixe</strong> sont prélevées d&apos;abord sur le bénéfice. Les <strong>%</strong> se partagent ensuite ce qui reste.
+        </p>
 
-        {cats.map((cat, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center' }}>
-            <input
-              className="form-input"
-              style={{ flex: 2 }}
-              value={cat.name}
-              onChange={e => { const c = [...cats]; c[i].name = e.target.value; setCats(c) }}
-              placeholder="Nom"
-            />
-            <input
-              className="form-input"
-              style={{ flex: 1 }}
-              type="number"
-              value={cat.percentage}
-              onChange={e => { const c = [...cats]; c[i].percentage = parseFloat(e.target.value) || 0; setCats(c) }}
-            />
-            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>%</span>
-            <button
-              className="btn btn-danger"
-              style={{ padding: '6px 10px', fontSize: '0.75rem' }}
-              onClick={() => setCats(cats.filter((_, j) => j !== i))}
-            >
-              ✕
-            </button>
-          </div>
-        ))}
+        {cats.map((cat, i) => {
+          const isFixed = (cat.amountType ?? 'PCT') === 'FIXED'
+          const isMonthScope = (cat.scope ?? 'ALL') === 'MONTH'
+          return (
+            <div key={i} style={{
+              padding: 12, marginBottom: 12, borderRadius: 10,
+              background: 'rgba(139,111,71,0.04)', border: '1px solid var(--border-light)',
+              display: 'flex', flexDirection: 'column', gap: 8,
+            }}>
+              {/* Top row: name + amount + delete */}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="form-input"
+                  style={{ flex: 2 }}
+                  value={cat.name}
+                  onChange={e => update(i, { name: e.target.value })}
+                  placeholder="Nom"
+                />
+                {isFixed ? (
+                  <>
+                    <input
+                      className="form-input"
+                      style={{ flex: 1 }}
+                      type="number"
+                      placeholder="500"
+                      value={cat.fixedAmount ?? ''}
+                      onChange={e => update(i, { fixedAmount: e.target.value === '' ? null : parseFloat(e.target.value) })}
+                    />
+                    <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>€</span>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      className="form-input"
+                      style={{ flex: 1 }}
+                      type="number"
+                      value={cat.percentage}
+                      onChange={e => update(i, { percentage: parseFloat(e.target.value) || 0 })}
+                    />
+                    <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>%</span>
+                  </>
+                )}
+                <button
+                  className="btn btn-danger"
+                  style={{ padding: '6px 10px', fontSize: '0.75rem' }}
+                  onClick={() => setCats(cats.filter((_, j) => j !== i))}
+                >
+                  ✕
+                </button>
+              </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 20 }}>
+              {/* Type toggle (% / €) and scope toggle */}
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.4px', marginRight: 4 }}>Type</span>
+                  {(['PCT', 'FIXED'] as const).map(t => (
+                    <button key={t} type="button"
+                      onClick={() => update(i, { amountType: t })}
+                      style={{
+                        padding: '4px 10px', borderRadius: 6, fontSize: '0.75rem', fontWeight: 600,
+                        cursor: 'pointer', fontFamily: "'DM Sans', sans-serif",
+                        border: '1.5px solid ' + ((cat.amountType ?? 'PCT') === t ? 'var(--accent-brown)' : 'var(--border-color)'),
+                        background: (cat.amountType ?? 'PCT') === t ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                        color: (cat.amountType ?? 'PCT') === t ? '#fff' : 'var(--text-primary)',
+                      }}
+                    >{t === 'PCT' ? '%' : '€ fixe'}</button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.4px', marginRight: 4 }}>S&apos;applique</span>
+                  {(['ALL', 'MONTH'] as const).map(s => (
+                    <button key={s} type="button"
+                      onClick={() => update(i, {
+                        scope: s,
+                        scopeMonth: s === 'MONTH' ? (cat.scopeMonth ?? new Date().getMonth() + 1) : null,
+                        scopeYear: s === 'MONTH' ? (cat.scopeYear ?? currentYear) : null,
+                      })}
+                      style={{
+                        padding: '4px 10px', borderRadius: 6, fontSize: '0.75rem', fontWeight: 600,
+                        cursor: 'pointer', fontFamily: "'DM Sans', sans-serif",
+                        border: '1.5px solid ' + ((cat.scope ?? 'ALL') === s ? 'var(--accent-brown)' : 'var(--border-color)'),
+                        background: (cat.scope ?? 'ALL') === s ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                        color: (cat.scope ?? 'ALL') === s ? '#fff' : 'var(--text-primary)',
+                      }}
+                    >{s === 'ALL' ? 'Tous les mois' : 'Un mois précis'}</button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Scope month/year selector when MONTH */}
+              {isMonthScope && (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <select
+                    className="form-select"
+                    style={{ flex: 2 }}
+                    value={cat.scopeMonth ?? ''}
+                    onChange={e => update(i, { scopeMonth: parseInt(e.target.value, 10) || null })}
+                  >
+                    <option value="">— Mois —</option>
+                    {MONTHS_FR_FULL.map((m, idx) => (
+                      <option key={m} value={idx + 1}>{m}</option>
+                    ))}
+                  </select>
+                  <input
+                    className="form-input"
+                    style={{ flex: 1 }}
+                    type="number"
+                    placeholder="Année"
+                    value={cat.scopeYear ?? ''}
+                    onChange={e => update(i, { scopeYear: parseInt(e.target.value, 10) || null })}
+                  />
+                </div>
+              )}
+            </div>
+          )
+        })}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 20, flexWrap: 'wrap', gap: 8 }}>
           <button
             className="btn btn-secondary"
-            onClick={() => setCats([...cats, { id: 0, name: '', percentage: 0, order: cats.length }])}
+            onClick={() => setCats([...cats, {
+              id: 0, name: '', percentage: 0, order: cats.length,
+              amountType: 'PCT', fixedAmount: null, scope: 'ALL', scopeMonth: null, scopeYear: null,
+            }])}
           >
             + Ajouter
           </button>
           <span style={{
             fontSize: '0.85rem',
             fontWeight: 600,
-            color: Math.abs(totalPct - 100) < 0.01 ? 'var(--accent-green)' : 'var(--accent-red)',
+            color: pctValid ? 'var(--accent-green)' : 'var(--accent-red)',
           }}>
-            Total : {totalPct}%
+            Total des % : {totalPct}%
           </span>
         </div>
 

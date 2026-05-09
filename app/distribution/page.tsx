@@ -5,12 +5,35 @@ import { useState, useEffect, useCallback } from 'react'
 const MONTHS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre']
 const MONTHS_SHORT = ['Janv.', 'Fév.', 'Mars', 'Avr.', 'Mai', 'Juin', 'Juil.', 'Août', 'Sept.', 'Oct.', 'Nov.', 'Déc.']
 
-type Category = { id: number; name: string; percentage: number; order: number }
+type Category = {
+  id: number; name: string; percentage: number; order: number
+  amountType?: 'PCT' | 'FIXED'
+  fixedAmount?: number | null
+  scope?: 'ALL' | 'MONTH'
+  scopeMonth?: number | null
+  scopeYear?: number | null
+}
 type MonthStats = { month: number; orderCount: number; revenue: number; expenses: number; profit: number }
+
+function applicableCategoriesFor(cats: Category[], month: number, year: number) {
+  return cats.filter(c => {
+    if ((c.scope ?? 'ALL') !== 'MONTH') return true
+    return c.scopeMonth === month && c.scopeYear === year
+  })
+}
+
+function computeCategoryAmount(cat: Category, profit: number, applicableSet: Category[]) {
+  const totalFixed = applicableSet
+    .filter(c => c.amountType === 'FIXED')
+    .reduce((s, c) => s + (c.fixedAmount || 0), 0)
+  if (cat.amountType === 'FIXED') return Math.round(cat.fixedAmount || 0)
+  const remainingForPct = Math.max(0, profit - totalFixed)
+  return Math.round(remainingForPct * (cat.percentage || 0) / 100)
+}
 type DistEntry = { id: number; month: number; year: number; category: string; percentage: number; amount: number; actualAmount: number | null }
 
 type GuideData = {
-  totalIncome: number
+  profit: number
   byMethod: Record<string, number>
   categoryNeeds: Array<{ name: string; percentage: number; amount: number }>
   instructions: Array<{ action: string; from: string; amount: number; to: string }>
@@ -192,10 +215,12 @@ export default function DistributionPage() {
         <div className="card">
           <h3 style={{ margin: '0 0 14px', fontSize: '1rem' }}>Répartition théorique</h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {categories.map(cat => {
-              const theoretical = Math.round(monthProfit * cat.percentage / 100)
+            {applicableCategoriesFor(categories, selectedMonth, year).map((cat, _i, applicable) => {
+              const theoretical = computeCategoryAmount(cat, monthProfit, applicable)
               const actual = getActual(selectedMonth, cat.name)
               const isEditing = editingActual === cat.name
+              const isFixed = cat.amountType === 'FIXED'
+              const isMonthScope = (cat.scope ?? 'ALL') === 'MONTH'
 
               return (
                 <div key={cat.id} style={{
@@ -204,9 +229,18 @@ export default function DistributionPage() {
                   border: actual != null && actual >= theoretical ? '1px solid rgba(107,158,125,0.3)' : '1px solid transparent',
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{cat.name}</span>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--accent-gold)', marginLeft: 8 }}>{cat.percentage}%</span>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--accent-gold)' }}>
+                        {isFixed ? `${fmt(cat.fixedAmount || 0)} € fixe` : `${cat.percentage}% du restant`}
+                      </span>
+                      {isMonthScope && (
+                        <span style={{
+                          fontSize: '0.62rem', padding: '1px 7px', borderRadius: 6,
+                          background: 'rgba(196,149,106,0.15)', color: 'var(--accent-brown)', fontWeight: 600,
+                          textTransform: 'uppercase', letterSpacing: '0.4px',
+                        }}>Ce mois uniquement</span>
+                      )}
                     </div>
                     <span style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--accent-gold)', fontFamily: "'Playfair Display', serif" }}>
                       {fmt(theoretical)} &euro;
@@ -267,9 +301,9 @@ export default function DistributionPage() {
 
           {guideLoading ? (
             <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', padding: 20, textAlign: 'center' }}>Calcul en cours...</div>
-          ) : !guideData || guideData.totalIncome === 0 ? (
+          ) : !guideData || guideData.profit <= 0 ? (
             <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', padding: 20, textAlign: 'center' }}>
-              Pas de revenus encaissés ce mois
+              Pas de bénéfice à répartir ce mois
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -292,7 +326,7 @@ export default function DistributionPage() {
                   ))}
                 </div>
                 <div style={{ textAlign: 'right', fontSize: '0.78rem', marginTop: 6, color: 'var(--text-secondary)' }}>
-                  Total encaissé : <strong style={{ color: 'var(--accent-gold)' }}>{fmt(guideData.totalIncome)} &euro;</strong>
+                  Bénéfice à répartir : <strong style={{ color: 'var(--accent-gold)' }}>{fmt(guideData.profit)} &euro;</strong>
                 </div>
               </div>
 
@@ -383,13 +417,27 @@ export default function DistributionPage() {
           </thead>
           <tbody>
             {categories.map(cat => {
-              const amounts = stats.map(m => Math.round((m.profit || (m.revenue - m.expenses)) * cat.percentage / 100))
+              const amounts = stats.map(m => {
+                const monthCats = applicableCategoriesFor(categories, m.month, year)
+                if (!monthCats.find(c => c.id === cat.id)) return 0
+                const profit = m.profit ?? (m.revenue - m.expenses)
+                return computeCategoryAmount(cat, profit, monthCats)
+              })
               const total = amounts.reduce((s, a) => s + a, 0)
+              const isFixed = cat.amountType === 'FIXED'
+              const isMonthScope = (cat.scope ?? 'ALL') === 'MONTH'
               return (
                 <tr key={cat.id}>
                   <td style={{ fontWeight: 600 }}>
-                    <span style={{ color: 'var(--accent-gold)', marginRight: 6 }}>{cat.percentage}%</span>
+                    <span style={{ color: 'var(--accent-gold)', marginRight: 6 }}>
+                      {isFixed ? `${fmt(cat.fixedAmount || 0)}€` : `${cat.percentage}%`}
+                    </span>
                     {cat.name}
+                    {isMonthScope && cat.scopeMonth && (
+                      <span style={{ marginLeft: 6, fontSize: '0.65rem', color: 'var(--text-secondary)' }}>
+                        ({MONTHS_SHORT[cat.scopeMonth - 1]} {cat.scopeYear})
+                      </span>
+                    )}
                   </td>
                   {amounts.map((a, i) => {
                     const actual = getActual(i + 1, cat.name)

@@ -31,28 +31,74 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    // Calculate income by payment method
-    const byMethod: Record<string, number> = {}
+    const expenses = await prisma.expense.findMany({
+      where: { ...where, reimbursed: false },
+      select: { paymentMethod: true, amount: true },
+    })
+
+    // Income by payment method
+    const incomeByMethod: Record<string, number> = {}
     for (const o of orders) {
       if (o.firstPayment > 0 && o.firstPaymentMethod !== 'X') {
-        byMethod[o.firstPaymentMethod] = (byMethod[o.firstPaymentMethod] || 0) + o.firstPayment
+        incomeByMethod[o.firstPaymentMethod] = (incomeByMethod[o.firstPaymentMethod] || 0) + o.firstPayment
       }
       if (o.balancePaid && o.balancePaymentMethod !== 'X') {
         const balanceAmount = o.total - o.firstPayment
         if (balanceAmount > 0) {
-          byMethod[o.balancePaymentMethod] = (byMethod[o.balancePaymentMethod] || 0) + balanceAmount
+          incomeByMethod[o.balancePaymentMethod] = (incomeByMethod[o.balancePaymentMethod] || 0) + balanceAmount
         }
       }
     }
 
-    const totalIncome = Object.values(byMethod).reduce((s, v) => s + v, 0)
+    // Expenses by payment method (non-reimbursed only)
+    const expenseByMethod: Record<string, number> = {}
+    for (const e of expenses) {
+      if (!e.paymentMethod || e.paymentMethod === 'X') continue
+      expenseByMethod[e.paymentMethod] = (expenseByMethod[e.paymentMethod] || 0) + e.amount
+    }
 
-    // Calculate what each category needs
-    const categoryNeeds = categories.map(cat => ({
-      name: cat.name,
-      percentage: cat.percentage,
-      amount: Math.round(totalIncome * cat.percentage / 100),
-    }))
+    // Net per method = income - expenses (clamped to 0; can't distribute what's already spent)
+    const byMethod: Record<string, number> = {}
+    for (const method of new Set([...Object.keys(incomeByMethod), ...Object.keys(expenseByMethod)])) {
+      const net = (incomeByMethod[method] || 0) - (expenseByMethod[method] || 0)
+      if (net > 0) byMethod[method] = net
+    }
+
+    const profit = Object.values(byMethod).reduce((s, v) => s + v, 0)
+
+    // Filter categories applicable to this period:
+    //  - scope=ALL → always
+    //  - scope=MONTH → only when scopeMonth/scopeYear match the requested period
+    const applicableCategories = categories.filter(cat => {
+      if (cat.scope !== 'MONTH') return true
+      if (month <= 0) return false // year-wide view doesn't show month-scoped categories
+      return cat.scopeMonth === month && cat.scopeYear === year
+    })
+
+    // Fixed categories take their amount off the top of the profit; PCT splits the remainder.
+    const fixedCategories = applicableCategories.filter(c => c.amountType === 'FIXED')
+    const pctCategories = applicableCategories.filter(c => c.amountType !== 'FIXED')
+    const totalFixed = fixedCategories.reduce((s, c) => s + (c.fixedAmount || 0), 0)
+    const remainingForPct = Math.max(0, profit - totalFixed)
+
+    const categoryNeeds = applicableCategories.map(cat => {
+      if (cat.amountType === 'FIXED') {
+        return {
+          name: cat.name,
+          percentage: 0,
+          amount: Math.round(cat.fixedAmount || 0),
+          amountType: 'FIXED' as const,
+          scope: cat.scope,
+        }
+      }
+      return {
+        name: cat.name,
+        percentage: cat.percentage,
+        amount: Math.round(remainingForPct * cat.percentage / 100),
+        amountType: 'PCT' as const,
+        scope: cat.scope,
+      }
+    })
 
     // Smart allocation: prioritize Espèce for savings-type categories
     // Build allocation instructions
@@ -129,7 +175,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
-      totalIncome: Math.round(totalIncome),
+      profit: Math.round(profit),
       byMethod,
       categoryNeeds,
       instructions,

@@ -19,9 +19,12 @@ type Order = {
   price: number; deliveryFee: number; firstPayment: number; firstPaymentMethod: string;
   remaining: number; balancePaid: boolean; balancePaymentMethod: string;
   status: string; total: number; notes: string;
+  parts?: string | null; shape?: string | null;
   cancellationReason?: string; cancellationDate?: string; depositKept?: boolean;
   refundAmount?: number; refundDate?: string; refundMethod?: string;
 }
+
+const PARTS_PRESETS = ['Bento', 'Bento XL', '6-8', '10-12', '15-18', '20']
 type Expense = {
   id: number; expenseDate: string; store: string; item: string;
   paymentMethod: string; amount: number; reimbursed: boolean;
@@ -1086,14 +1089,25 @@ function parseDescription(desc: string): {
 
 function buildDescription(
   cakeTypes: string[], parts: string, genoise: string[], gouts: string[], decoAvancee: boolean, extra: string,
-  cupcakeFlavors?: string[]
+  cupcakeFlavors?: string[], shape?: string
 ): string {
   // Separate cupcake types (already formatted as "Cupcakes x6") from others
   const cupcakeTypes = cakeTypes.filter(ct => ct.toLowerCase().startsWith('cupcakes'))
   const otherTypes = cakeTypes.filter(ct => !ct.toLowerCase().startsWith('cupcakes'))
 
-  // Build other types with parts
-  const otherParts = otherTypes.map(ct => parts ? `${ct} ${parts}pt` : ct)
+  // Format parts: pure number → "10pt", label preset → as is
+  const partsLabel = (() => {
+    const p = (parts || '').trim()
+    if (!p) return ''
+    return /^\d+$/.test(p) ? `${p}pt` : p
+  })()
+
+  // Build other types with parts and optional shape suffix
+  const shapeSuffix = shape ? ` ${shape === 'coeur' ? '❤️' : '⭕'}` : ''
+  const otherParts = otherTypes.map(ct => {
+    const base = partsLabel ? `${ct} ${partsLabel}` : ct
+    return base + shapeSuffix
+  })
 
   // Build cupcake part with flavors in parentheses
   const cupcakeStr = cupcakeTypes.map(ct => {
@@ -1144,7 +1158,8 @@ function OrderModal({ order, year, month, onClose, onSave }: {
       return match ? match[0] : ''
     })(),
     cakeTypes: parsed.cakeTypes,
-    parts: parsed.parts,
+    parts: order?.parts ?? parsed.parts,
+    shape: order?.shape ?? '',
     genoise: parsed.genoise,
     gouts: parsed.gouts,
     decoAvancee: parsed.decoAvancee,
@@ -1157,6 +1172,11 @@ function OrderModal({ order, year, month, onClose, onSave }: {
     balancePaid: order?.balancePaid || false,
     balancePaymentMethod: order?.balancePaymentMethod || 'X',
     status: order?.status || 'A faire',
+  })
+  const [allPaid, setAllPaid] = useState(() => {
+    if (!isEdit || !order) return false
+    const t = (order.price || 0) + (order.deliveryFee || 0)
+    return t > 0 && order.firstPayment >= t && order.balancePaid
   })
   const [saving, setSaving] = useState(false)
   const [customCakeType, setCustomCakeType] = useState('')
@@ -1180,6 +1200,12 @@ function OrderModal({ order, year, month, onClose, onSave }: {
   const total = form.price + (form.hasDelivery ? form.deliveryFee : 0)
   const remaining = form.balancePaid ? 0 : total - form.firstPayment
 
+  // When "Tout payé" is on, keep firstPayment synced with the total and balance flagged
+  useEffect(() => {
+    if (!allPaid) return
+    setForm(f => (f.firstPayment === total && f.balancePaid ? f : { ...f, firstPayment: total, balancePaid: true }))
+  }, [allPaid, total])
+
   // Replace "Autres" with the custom text, and Cupcakes with detailed qty
   const descCakeTypes = form.cakeTypes.map(ct => {
     if (ct === 'Autres' && customCakeType) return customCakeType
@@ -1194,7 +1220,7 @@ function OrderModal({ order, year, month, onClose, onSave }: {
 
   const description = buildDescription(
     descCakeTypes, form.parts, form.genoise, form.gouts,
-    form.decoAvancee, form.extraDesc, cupcakeFlavorParts
+    form.decoAvancee, form.extraDesc, cupcakeFlavorParts, form.shape
   )
 
   const handleSubmit = async () => {
@@ -1212,6 +1238,8 @@ function OrderModal({ order, year, month, onClose, onSave }: {
       balancePaymentMethod: form.balancePaymentMethod,
       status: form.status,
       remaining, total,
+      parts: form.parts || null,
+      shape: form.shape || null,
       notes: form.instagram ? `IG: ${form.instagram}` : '',
       month: (() => { const d = form.orderDate; if (d.includes('-')) return parseInt(d.split('-')[1], 10); return parseInt(d.split('/')[1], 10) })(),
       year: (() => { const d = form.orderDate; if (d.includes('-')) return parseInt(d.split('-')[0], 10); return parseInt(d.split('/')[2], 10) })(),
@@ -1382,9 +1410,56 @@ function OrderModal({ order, year, month, onClose, onSave }: {
             {/* Nombre de parts */}
             <div>
               <label className="form-label">Nombre de parts</label>
-              <input className="form-input" type="number" placeholder="Ex: 6, 8, 12, 30..."
-                value={form.parts}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
+                {PARTS_PRESETS.map(p => {
+                  const selected = form.parts === p
+                  return (
+                    <button key={p} type="button"
+                      style={{
+                        padding: '5px 12px', borderRadius: 8, fontSize: '0.78rem', fontWeight: 500,
+                        cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
+                        border: selected ? '1.5px solid var(--accent-brown)' : '1.5px solid var(--border-color)',
+                        background: selected ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                        color: selected ? '#fff' : 'var(--text-primary)',
+                      }}
+                      onClick={() => set('parts', selected ? '' : p)}
+                    >{p}</button>
+                  )
+                })}
+              </div>
+              <input className="form-input" type="text"
+                placeholder="Ou nombre spécifique (ex: 12, 25, 30...)"
+                value={PARTS_PRESETS.includes(form.parts) ? '' : form.parts}
                 onChange={e => set('parts', e.target.value)} />
+            </div>
+
+            {/* Forme */}
+            <div style={{ marginTop: 10 }}>
+              <label className="form-label">Forme</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {[
+                  { val: 'rond', icon: '⭕', label: 'Rond' },
+                  { val: 'coeur', icon: '❤️', label: 'Cœur' },
+                ].map(s => {
+                  const selected = form.shape === s.val
+                  return (
+                    <button key={s.val} type="button"
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 6,
+                        padding: '7px 14px', borderRadius: 10, fontSize: '0.85rem', fontWeight: 500,
+                        cursor: 'pointer', transition: 'all 0.2s', fontFamily: "'DM Sans', sans-serif",
+                        border: selected ? '1.5px solid var(--accent-brown)' : '1.5px solid var(--border-color)',
+                        background: selected ? 'var(--accent-brown)' : 'var(--bg-primary)',
+                        color: selected ? '#fff' : 'var(--text-primary)',
+                      }}
+                      onClick={() => set('shape', selected ? '' : s.val)}
+                    >
+                      <span style={{ fontSize: '1.05rem', lineHeight: 1 }}>{s.icon}</span>
+                      <span>{s.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
 
             {/* Génoise */}
@@ -1502,22 +1577,38 @@ function OrderModal({ order, year, month, onClose, onSave }: {
         )}
 
         {/* Prix + Acompte */}
-        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 14 }}>
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: allPaid ? '1fr' : '1fr 1fr', gap: 12, marginTop: 14 }}>
           <div>
             <label className="form-label">Prix (€)</label>
             <input className="form-input" type="number" value={form.price || ''} onChange={e => set('price', parseFloat(e.target.value) || 0)} />
           </div>
-          <div>
-            <label className="form-label">Acompte (€)</label>
-            <input className="form-input" type="number" value={form.firstPayment || ''}
-              onChange={e => set('firstPayment', parseFloat(e.target.value) || 0)} />
-          </div>
+          {!allPaid && (
+            <div>
+              <label className="form-label">Acompte (€)</label>
+              <input className="form-input" type="number" value={form.firstPayment || ''}
+                onChange={e => set('firstPayment', parseFloat(e.target.value) || 0)} />
+            </div>
+          )}
         </div>
 
-        {/* Moyen de paiement acompte */}
-        {form.firstPayment > 0 && (
+        {/* Tout payé shortcut */}
+        <div style={{ marginTop: 10 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem' }}>
+            <input type="checkbox" className="checkbox-custom"
+              checked={allPaid}
+              onChange={e => {
+                const v = e.target.checked
+                setAllPaid(v)
+                if (!v) setForm(f => ({ ...f, firstPayment: 0, balancePaid: false }))
+              }} />
+            <span style={{ fontWeight: 500 }}>✅ Tout payé</span>
+          </label>
+        </div>
+
+        {/* Moyen de paiement (acompte ou paiement complet) */}
+        {(form.firstPayment > 0 || allPaid) && (
           <div style={{ marginTop: 10 }}>
-            <label className="form-label">Moyen de paiement acompte</label>
+            <label className="form-label">{allPaid ? 'Payé via' : 'Moyen de paiement acompte'}</label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {PAYMENT_METHODS.filter(m => m !== 'X').map(m => (
                 <button key={m} type="button"
@@ -1528,7 +1619,10 @@ function OrderModal({ order, year, month, onClose, onSave }: {
                     background: form.firstPaymentMethod === m ? 'var(--accent-brown)' : 'var(--bg-primary)',
                     color: form.firstPaymentMethod === m ? '#fff' : 'var(--text-primary)',
                   }}
-                  onClick={() => set('firstPaymentMethod', m)}
+                  onClick={() => {
+                    set('firstPaymentMethod', m)
+                    if (allPaid) set('balancePaymentMethod', m)
+                  }}
                 >{m}</button>
               ))}
             </div>
@@ -1576,7 +1670,7 @@ function OrderModal({ order, year, month, onClose, onSave }: {
         </div>
 
         {/* Statut + Solde */}
-        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12 }}>
+        <div className="modal-form-grid" style={{ display: 'grid', gridTemplateColumns: allPaid ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
           <div>
             <label className="form-label">Statut</label>
             <select className="form-select" value={form.status} onChange={e => set('status', e.target.value)}>
@@ -1586,11 +1680,13 @@ function OrderModal({ order, year, month, onClose, onSave }: {
               <option value="X">X (Annulé)</option>
             </select>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 20 }}>
-            <input type="checkbox" className="checkbox-custom" checked={form.balancePaid}
-              onChange={e => set('balancePaid', e.target.checked)} />
-            <label className="form-label" style={{ margin: 0 }}>Solde payé</label>
-          </div>
+          {!allPaid && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 20 }}>
+              <input type="checkbox" className="checkbox-custom" checked={form.balancePaid}
+                onChange={e => set('balancePaid', e.target.checked)} />
+              <label className="form-label" style={{ margin: 0 }}>Solde payé</label>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>

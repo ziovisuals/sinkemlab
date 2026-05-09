@@ -25,6 +25,8 @@ model Order {
   month                 Int
   year                  Int
   notes                 String   @default("")
+  parts                 String?
+  shape                 String?
   cancellationReason    String?
   cancellationDate      String?
   depositKept           Boolean  @default(true)
@@ -61,10 +63,15 @@ model Client {
 }
 
 model DistributionCategory {
-  id         Int     @id @default(autoincrement())
-  name       String
-  percentage Float
-  order      Int     @default(0)
+  id          Int     @id @default(autoincrement())
+  name        String
+  percentage  Float
+  order       Int     @default(0)
+  amountType  String  @default("PCT")  // "PCT" | "FIXED"
+  fixedAmount Float?
+  scope       String  @default("ALL")  // "ALL" | "MONTH"
+  scopeMonth  Int?
+  scopeYear   Int?
 }
 
 model MoneyDistribution {

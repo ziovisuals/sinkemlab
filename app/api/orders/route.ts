@@ -47,6 +47,8 @@ export async function POST(request: NextRequest) {
         notes: body.notes ?? '',
         month: body.month,
         year: body.year,
+        parts: body.parts ?? null,
+        shape: body.shape ?? null,
       },
     })
 

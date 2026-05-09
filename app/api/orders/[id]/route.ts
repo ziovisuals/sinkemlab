@@ -7,6 +7,7 @@ const ALLOWED_FIELDS = [
   'orderDate', 'clientName', 'description', 'price', 'deliveryFee',
   'firstPayment', 'firstPaymentMethod', 'remaining', 'balancePaid',
   'balancePaymentMethod', 'status', 'total', 'notes', 'month', 'year',
+  'parts', 'shape',
   // Cancellation fields
   'cancellationReason', 'cancellationDate', 'depositKept', 'refundAmount',
   'refundDate', 'refundMethod',
